@@ -54,6 +54,11 @@ class General(commands.Cog):
             value=f"`{p}안드로어 dkssud` → 안녕 (`{p}안`) · `{p}역안드로어 안녕` → dkssud (`{p}역안`)\n메시지에 답장하며 쓰면 그 메시지를 변환해요.",
             inline=False,
         )
+        embed.add_field(
+            name="🎭 역할 메뉴 (역할 관리 권한 필요)",
+            value=f"`{p}역할메뉴 [단일|다중] @역할1 @역할2 ... [제목]`" + "\n드롭다운에서 역할을 골라 받을 수 있는 메시지를 만들어요.",
+            inline=False,
+        )
         embed.add_field(name="기타", value=f"`{p}핑` · `{p}도움`", inline=False)
         if self.bot.user:
             embed.set_thumbnail(url=self.bot.user.display_avatar.url)
