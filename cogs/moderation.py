@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import discord
 from discord.ext import commands
@@ -34,6 +34,34 @@ def parse_duration(text: str) -> timedelta | None:
     return timedelta(seconds=total)
 
 
+KST = timezone(timedelta(hours=9))
+UNTIL_RE = re.compile(
+    r"^(오전|오후)?(\d{1,2})(?:시|:)(?:(\d{1,2})(?:분|:)?)?(?:(\d{1,2})초?)?까지$"
+)
+
+
+def parse_until(text: str, now: datetime | None = None) -> timedelta | None:
+    """'15시30분20초까지', '15시까지', '오후 3시 30분까지', '15:30까지' → 지금부터 그 시각(한국시간)까지 남은 시간.
+    이미 지난 시각이면 내일 그 시각."""
+    m = UNTIL_RE.match(text.replace(" ", ""))
+    if not m:
+        return None
+    ampm, h, mi, s = m.group(1), int(m.group(2)), int(m.group(3) or 0), int(m.group(4) or 0)
+    if ampm:
+        if not 1 <= h <= 12:
+            return None
+        h = h % 12 + (12 if ampm == "오후" else 0)
+    if h == 24 and mi == 0 and s == 0:
+        h = 0
+    if h > 23 or mi > 59 or s > 59:
+        return None
+    now = (now or datetime.now(KST)).astimezone(KST)
+    target = now.replace(hour=h, minute=mi, second=s, microsecond=0)
+    if target <= now:
+        target += timedelta(days=1)
+    return target - now
+
+
 def format_duration(td: timedelta) -> str:
     secs = int(td.total_seconds())
     parts = []
@@ -54,7 +82,10 @@ class DurationConverter(commands.Converter):
         return td
 
 
-USAGE = "사용법: `+탐아 @유저 10분 [사유]` (닉네임에 띄어쓰기가 있어도 돼요: `+탐아 ts pig 47초`)"
+USAGE = (
+    "사용법: `+탐아 @유저 10분 [사유]` 또는 `+탐아 @유저 15시 30분까지 [사유]`\n"
+    "(닉네임에 띄어쓰기가 있어도 돼요: `+탐아 ts pig 47초`)"
+)
 
 
 async def resolve_member(ctx: commands.Context, text: str) -> discord.Member | None:
@@ -84,6 +115,17 @@ class Moderation(commands.Cog):
         """'<멤버(띄어쓰기 가능)> <시간> [사유]' 해석. 시간처럼 보이는 첫 위치에서 멤버를 찾는다."""
         tokens = args.split()
         for i in range(1, len(tokens)):
+            # 'n시 n분 n초까지' 형식: '까지'로 끝나는 토큰까지 합쳐서 시각으로 해석
+            for j in range(i + 1, min(i + 5, len(tokens)) + 1):
+                if not tokens[j - 1].endswith("까지"):
+                    continue
+                until = parse_until("".join(tokens[i:j]))
+                if until is None:
+                    break
+                member = await resolve_member(ctx, " ".join(tokens[:i]))
+                if member is not None:
+                    return member, until, " ".join(tokens[j:]) or None
+                break
             if parse_duration(tokens[i]) is None:
                 continue
             member = await resolve_member(ctx, " ".join(tokens[:i]))
@@ -96,7 +138,9 @@ class Moderation(commands.Cog):
             if duration > MAX_TIMEOUT:
                 raise commands.BadArgument("타임아웃은 최대 28일까지 가능해요.")
             return member, duration, " ".join(tokens[j:]) or None
-        if not any(parse_duration(t) for t in tokens[1:]):
+        if any(t.endswith("까지") for t in tokens[1:]) and not any(parse_duration(t) for t in tokens[1:]):
+            raise commands.BadArgument(f"시각 형식이 올바르지 않아요. `15시 30분까지` `오후 3시까지` `15:30까지` 처럼 입력해 주세요.\n{USAGE}")
+        if not any(parse_duration(t) or t.endswith("까지") for t in tokens[1:]):
             raise commands.BadArgument(f"시간을 찾지 못했어요. `30초` `10분` `2시간` `3일` 처럼 입력해 주세요.\n{USAGE}")
         raise commands.BadArgument(f"해당 멤버를 찾을 수 없어요. 멘션(@)으로 지정하면 가장 정확해요.\n{USAGE}")
 
