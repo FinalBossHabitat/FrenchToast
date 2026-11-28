@@ -173,8 +173,12 @@ class Games(commands.Cog):
             chain = "… → " + chain
         embed = discord.Embed(title="끝말잇기", description="\n".join(rows), color=self.bot.embed_color)
         embed.add_field(name="단어", value=chain[-1024:], inline=False)
+        footer = str(game.get("status", ""))
         if game.get("delete_failed"):
-            embed.set_footer(text="입력 메시지를 지우려면 봇에 메시지 관리 권한을 주세요.")
+            footer = f"{footer} · " if footer else ""
+            footer += "입력 메시지를 지우려면 봇에 메시지 관리 권한을 주세요."
+        if footer:
+            embed.set_footer(text=footer)
         return embed
 
     async def _refresh_word_embed(self, game: dict[str, object]) -> None:
@@ -214,7 +218,7 @@ class Games(commands.Cog):
     @commands.command(name="타자", aliases=["타자연습"])
     async def start_typing(self, ctx: commands.Context) -> None:
         if ctx.author.id in self.typing_games:
-            await ctx.reply("타자 연습이 이미 진행 중이에요. 문장을 입력하거나 `+타자취소`로 취소하세요.", mention_author=False)
+            await ctx.reply("타자 연습이 이미 진행 중이에요. 문장을 입력하거나 `ㅍ타자취소`로 취소하세요.", mention_author=False)
             return
         if not self.sentences:
             await ctx.reply("문장 자료를 읽지 못했어요.", mention_author=False)
@@ -250,7 +254,7 @@ class Games(commands.Cog):
             return
 
         game = self.word_games.get(message.channel.id)
-        if not game or game.get("lobby") or message.content.startswith("+"):
+        if not game or game.get("lobby") or message.content.startswith(str(self.bot.command_prefix)):
             return
         players = game["players"]
         current_id = players[game["turn"]]
@@ -270,7 +274,7 @@ class Games(commands.Cog):
         last = str(game["last"])
         used = game["used"]
         if word not in self.words:
-            game["status"] = f"'{word}'은 사전에 없는 단어예요. 다시 입력해 주세요."
+            game["status"] = f"'{word}'은 없는 단어에요"
             await self._refresh_word_embed(game)
             return
         if len(word) < 2 or word[0] != last[-1]:
@@ -283,7 +287,7 @@ class Games(commands.Cog):
             return
         continuations = [candidate for candidate in self.words_by_first.get(word[-1], []) if candidate not in used and candidate != word]
         if not continuations:
-            game["status"] = f"'{word}'은 한방 단어라 사용할 수 없어요. 다른 단어를 입력해 주세요."
+            game["status"] = f"'{word}'은 한방단어에요"
             await self._refresh_word_embed(game)
             return
         game.pop("status", None)

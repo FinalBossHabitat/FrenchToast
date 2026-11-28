@@ -21,7 +21,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("frenchtoast")
 
-PREFIX = "+"
+PREFIX = "ㅍ"
 EMBED_COLOR = 0xE8A75D  # 프렌치토스트 색
 
 
