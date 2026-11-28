@@ -134,7 +134,8 @@ class Games(commands.Cog):
         starters = [word for word in self.words if self.words_by_first.get(word[-1])]
         word = random.choice(starters or tuple(self.words))
         game: dict[str, object] = {
-            "players": players, "bot_player": bot_player, "turn": 0,
+            "players": players, "all_players": list(players), "eliminated": set(), "winner": None,
+            "bot_player": bot_player, "turn": 0,
             "used": {word}, "words": [word], "last": word,
             "turn_started": time.monotonic(), "turn_deadline": time.time() + 30,
             "remaining": {player: 30 for player in players},
@@ -153,21 +154,26 @@ class Games(commands.Cog):
         current_player = players[turn_index]
         remaining = game["remaining"]
         rows = []
-        for player in players:
-            if player == current_player:
+        eliminated = game.get("eliminated", set())
+        winner = game.get("winner")
+        for player in game.get("all_players", players):
+            marker = ":skull_crossbones: " if player in eliminated else ":tada: " if player == winner else ""
+            if winner is not None:
+                rows.append(f"{marker}<@{player}>")
+            elif player == current_player:
                 deadline = int(game["turn_deadline"])
-                rows.append(f"<@{player}> 남은 시간: <t:{deadline}:R> <")
+                rows.append(f"{marker}<@{player}> 남은 시간: <t:{deadline}:R> <")
+            elif player not in eliminated:
+                rows.append(f"{marker}<@{player}> 남은 시간: {remaining[player]:.1f}초")
             else:
-                rows.append(f"<@{player}> 남은 시간: {int(remaining[player])}초")
+                rows.append(f"{marker}<@{player}>")
         words = game["words"]
         chain = " → ".join(words[-70:])
         if len(words) > 70:
             chain = "… → " + chain
         embed = discord.Embed(title="끝말잇기", description="\n".join(rows), color=self.bot.embed_color)
         embed.add_field(name="단어", value=chain[-1024:], inline=False)
-        if game.get("status"):
-            embed.set_footer(text=str(game["status"]))
-        elif game.get("delete_failed"):
+        if game.get("delete_failed"):
             embed.set_footer(text="입력 메시지를 지우려면 봇에 메시지 관리 권한을 주세요.")
         return embed
 
@@ -189,17 +195,11 @@ class Games(commands.Cog):
             return
         players = game["players"]
         loser = players.pop(game["turn"])
+        game.setdefault("eliminated", set()).add(loser)
         if len(players) <= 1:
             self.word_games.pop(channel_id, None)
+            game["winner"] = players[0] if players else None
             game["turn"] = 0
-            if game["bot_player"] == loser:
-                game["status"] = "제가 시간 안에 단어를 잇지 못했어요. 참가자 승리! 🎉"
-            else:
-                winner = players[0] if players else None
-                if winner == game["bot_player"]:
-                    game["status"] = f"<@{loser}> 시간 초과로 탈락했어요. 제가 이겼어요! 🎉"
-                else:
-                    game["status"] = f"<@{loser}> 시간 초과로 탈락했어요. <@{winner}> 승리! 🎉"
             await self._refresh_word_embed(game)
             return
         game["turn"] %= len(players)
@@ -288,18 +288,19 @@ class Games(commands.Cog):
             return
         game.pop("status", None)
         elapsed = time.monotonic() - float(game["turn_started"])
-        game["remaining"][current_id] = max(0, int(game["remaining"][current_id]) - int(elapsed))
+        bonus = max(0.1, 3.0 - len(game["words"]) * 0.1)
+        game["remaining"][current_id] = min(30.0, max(0.0, float(game["remaining"][current_id]) - elapsed) + bonus)
         used.add(word)
         game["words"].append(word)
         game["last"] = word
         game["turn"] = (game["turn"] + 1) % len(players)
         game["turn_started"] = time.monotonic()
         next_player = players[game["turn"]]
-        game["turn_deadline"] = time.time() + int(game["remaining"][next_player])
+        game["turn_deadline"] = time.time() + float(game["remaining"][next_player])
         game["turn_token"] = int(game.get("turn_token", 0)) + 1
         asyncio.create_task(self._expire_turn(
             message.channel, message.channel.id, game,
-            int(game["turn_token"]), int(game["remaining"][next_player]),
+            int(game["turn_token"]), float(game["remaining"][next_player]),
         ))
 
         if players[game["turn"]] == game["bot_player"]:
@@ -310,7 +311,7 @@ class Games(commands.Cog):
             ]
             if not candidates:
                 self.word_games.pop(message.channel.id, None)
-                game["status"] = "제가 이을 단어를 찾지 못했어요. 참가자 승리! 🎉"
+                game["winner"] = current_id
                 await self._refresh_word_embed(game)
                 return
             reply = random.choice(candidates)
@@ -320,11 +321,11 @@ class Games(commands.Cog):
             game["turn"] = (game["turn"] + 1) % len(players)
             game["turn_started"] = time.monotonic()
             next_player = players[game["turn"]]
-            game["turn_deadline"] = time.time() + int(game["remaining"][next_player])
+            game["turn_deadline"] = time.time() + float(game["remaining"][next_player])
             game["turn_token"] = int(game.get("turn_token", 0)) + 1
             asyncio.create_task(self._expire_turn(
                 message.channel, message.channel.id, game,
-                int(game["turn_token"]), int(game["remaining"][next_player]),
+                int(game["turn_token"]), float(game["remaining"][next_player]),
             ))
         await self._refresh_word_embed(game)
 
