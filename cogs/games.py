@@ -11,6 +11,7 @@ import discord
 from discord.ext import commands
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+ZERO_WIDTH_SPACE = "\u200b"
 
 
 def _load_lines(filename: str) -> list[str]:
@@ -41,6 +42,11 @@ def _accuracy(expected: str, actual: str) -> float:
             current.append(previous[index - 1] + 1 if left == right else max(previous[index], current[-1]))
         previous = current
     return previous[-1] / max(len(expected), len(actual), 1) * 100
+
+
+def _typing_prompt(sentence: str) -> str:
+    """Add invisible characters so copying the displayed prompt carries them into the answer."""
+    return ZERO_WIDTH_SPACE.join(sentence)
 
 
 class WordLobby(discord.ui.View):
@@ -224,7 +230,7 @@ class Games(commands.Cog):
             await ctx.reply("문장 자료를 읽지 못했어요.", mention_author=False)
             return
         sentence = random.choice(self.sentences)
-        await ctx.reply(f"> {sentence}", mention_author=False)
+        await ctx.reply(f"> {_typing_prompt(sentence)}", mention_author=False)
         self.typing_games[ctx.author.id] = {
             "channel": ctx.channel.id, "sentence": sentence, "started": time.monotonic(),
         }
@@ -243,6 +249,11 @@ class Games(commands.Cog):
 
         typing = self.typing_games.get(message.author.id)
         if typing and typing["channel"] == message.channel.id:
+            if ZERO_WIDTH_SPACE in message.content:
+                typing["started"] = time.monotonic()
+                await message.reply("복붙이 감지됐어요. 문장을 직접 입력해 주세요.", mention_author=False)
+                return
+
             self.typing_games.pop(message.author.id, None)
             expected = str(typing["sentence"])
             elapsed = max(time.monotonic() - float(typing["started"]), 0.1)
