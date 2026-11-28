@@ -63,7 +63,11 @@ class General(commands.Cog):
         )
         embed.add_field(
             name="🔎 기본 명령어",
-            value=f"`{p}핑` — 응답 시간 확인\n`{p}도움` — 이 도움말 보기",
+            value=(
+                f"`{p}끝말잇기` — 봇과 끝말잇기\n"
+                f"`{p}타자` — 문장 타자 연습 (`{p}타자취소`로 취소)\n"
+                f"`{p}핑` — 응답 시간 확인\n`{p}도움` — 이 도움말 보기"
+            ),
             inline=False,
         )
         if self.bot.user:
