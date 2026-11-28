@@ -231,14 +231,14 @@ class Games(commands.Cog):
             return
         sentence = random.choice(self.sentences)
         embed = discord.Embed(title="타자 연습", color=self.bot.embed_color)
-        embed.add_field(name="제시 문장", value=f"> {_typing_prompt(expected)}", inline=False)
+        embed.add_field(name="제시 문장", value=f"> {_typing_prompt(sentence)}", inline=False)
         embed.add_field(name="입력한 문장", value="(입력 대기 중)", inline=False)
         embed.description = (
             "타수: \n"
             f"입력 길이: · 시작 시간: <t:{int(time.time())}:R>\n"
             "정확도: "
         )
-        embed.set_author(name=message.author.display_name, icon_url=message.author.display_avatar.url)
+        embed.set_author(name=ctx.author.display_name, icon_url=ctx.author.display_avatar.url)
 
         await ctx.send(embed=embed)
         self.typing_games[ctx.author.id] = {
