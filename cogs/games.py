@@ -239,6 +239,11 @@ class Games(commands.Cog):
             embed=embed,
             mention_author=False,
         )
+        # 타자 연습 시작 명령은 결과 임베드만 남기고 정리한다.
+        try:
+            await ctx.message.delete()
+        except discord.HTTPException:
+            pass
         self.typing_games[ctx.author.id] = {
             "channel": ctx.channel.id, "sentence": sentence,
             "started": time.monotonic(), "prompt_message": prompt_message,
@@ -258,9 +263,14 @@ class Games(commands.Cog):
 
         typing = self.typing_games.get(message.author.id)
         if typing and typing["channel"] == message.channel.id:
+            # 제출 문장은 결과 임베드로 옮기므로 채널에서는 정리한다.
+            try:
+                await message.delete()
+            except discord.HTTPException:
+                pass
+
             if ZERO_WIDTH_SPACE in message.content:
-                typing["started"] = time.monotonic()
-                await message.reply("복붙이 감지됐어요. 문장을 직접 입력해 주세요.", mention_author=False)
+                await message.channel.send("복붙이 감지됐어요. 문장을 직접 입력해 주세요.")
                 return
 
             self.typing_games.pop(message.author.id, None)
@@ -270,11 +280,13 @@ class Games(commands.Cog):
             accuracy = _accuracy(expected, message.content)
             embed = discord.Embed(title="타자 연습", color=self.bot.embed_color)
             embed.add_field(name="제시 문장", value=f"> {_typing_prompt(expected)}", inline=False)
+            embed.add_field(name="입력한 문장", value=f"> {message.content or '(빈 문장)'}", inline=False)
             embed.description = (
                 f"타수: **{speed:.0f}타/분**\n"
                 f"입력 길이: **{len(message.content)}자** · 걸린 시간: **{elapsed:.2f}초**\n"
                 f"정확도: **{accuracy:.2f}%**"
             )
+            embed.set_footer(text=message.author.display_name, icon_url=message.author.display_avatar.url)
             prompt_message = typing.get("prompt_message")
             if isinstance(prompt_message, discord.Message):
                 await prompt_message.edit(content=None, embed=embed)
