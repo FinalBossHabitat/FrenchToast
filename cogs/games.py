@@ -240,11 +240,15 @@ class Games(commands.Cog):
         )
         embed.set_author(name=ctx.author.display_name, icon_url=ctx.author.display_avatar.url)
 
-        await ctx.send(embed=embed)
+        prompt_message = await ctx.send(embed=embed)
         self.typing_games[ctx.author.id] = {
             "channel": ctx.channel.id, "sentence": sentence,
-            "started": time.monotonic(),
+            "started": time.monotonic(), "message": prompt_message,
         }
+        try:
+            await ctx.message.delete()
+        except discord.HTTPException:
+            pass
 
     @commands.command(name="타자취소")
     async def cancel_typing(self, ctx: commands.Context) -> None:
@@ -278,7 +282,13 @@ class Games(commands.Cog):
                 f"정확도: **{accuracy:.2f}%**"
             )
             embed.set_author(name=message.author.display_name, icon_url=message.author.display_avatar.url)
-            await message.channel.send(embed=embed)
+            try:
+                await message.delete()
+            except discord.HTTPException:
+                pass
+            prompt_message = typing.get("message")
+            if prompt_message:
+                await prompt_message.edit(embed=embed)
             return
 
         game = self.word_games.get(message.channel.id)
