@@ -232,21 +232,22 @@ class Games(commands.Cog):
         sentence = random.choice(self.sentences)
         embed = discord.Embed(
             title="타자 연습",
-            description=f"> {_typing_prompt(sentence)}\n\n시작 시간: <t:{int(time.time())}:R>",
+            description=f"시작 시간: <t:{int(time.time())}:R>\n타수: (공란)",
             color=self.bot.embed_color,
         )
-        prompt_message = await ctx.reply(
-            embed=embed,
-            mention_author=False,
+        embed.add_field(name="제시 문장", value=f"> {_typing_prompt(expected)}", inline=False)
+        embed.add_field(name="입력한 문장", value="(입력 대기 중)", inline=False)
+        embed.description = (
+            f"타수: **{speed:.0f}타/분**\n"
+            f"입력 길이: **{len(message.content)}자** · 걸린 시간: **{elapsed:.2f}초**\n"
+            f"정확도: **{accuracy:.2f}%**"
         )
-        # 타자 연습 시작 명령은 결과 임베드만 남기고 정리한다.
-        try:
-            await ctx.message.delete()
-        except discord.HTTPException:
-            pass
+        embed.set_author(name=message.author.display_name, icon_url=message.author.display_avatar.url)
+
+        await ctx.send(embed=embed)
         self.typing_games[ctx.author.id] = {
             "channel": ctx.channel.id, "sentence": sentence,
-            "started": time.monotonic(), "prompt_message": prompt_message,
+            "started": time.monotonic(),
         }
 
     @commands.command(name="타자취소")
@@ -263,12 +264,6 @@ class Games(commands.Cog):
 
         typing = self.typing_games.get(message.author.id)
         if typing and typing["channel"] == message.channel.id:
-            # 제출 문장은 결과 임베드로 옮기므로 채널에서는 정리한다.
-            try:
-                await message.delete()
-            except discord.HTTPException:
-                pass
-
             if ZERO_WIDTH_SPACE in message.content:
                 await message.channel.send("복붙이 감지됐어요. 문장을 직접 입력해 주세요.")
                 return
@@ -286,10 +281,8 @@ class Games(commands.Cog):
                 f"입력 길이: **{len(message.content)}자** · 걸린 시간: **{elapsed:.2f}초**\n"
                 f"정확도: **{accuracy:.2f}%**"
             )
-            embed.set_footer(text=message.author.display_name, icon_url=message.author.display_avatar.url)
-            prompt_message = typing.get("prompt_message")
-            if isinstance(prompt_message, discord.Message):
-                await prompt_message.edit(content=None, embed=embed)
+            embed.set_author(name=message.author.display_name, icon_url=message.author.display_avatar.url)
+            await message.channel.send(embed=embed)
             return
 
         game = self.word_games.get(message.channel.id)
