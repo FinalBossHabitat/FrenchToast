@@ -230,8 +230,13 @@ class Games(commands.Cog):
             await ctx.reply("문장 자료를 읽지 못했어요.", mention_author=False)
             return
         sentence = random.choice(self.sentences)
+        embed = discord.Embed(
+            title="타자 연습",
+            description=f"> {_typing_prompt(sentence)}\n\n시작 시간: <t:{int(time.time())}:R>",
+            color=self.bot.embed_color,
+        )
         prompt_message = await ctx.reply(
-            f"> {_typing_prompt(sentence)}\n-# <t:{int(time.time())}:R>",
+            embed=embed,
             mention_author=False,
         )
         self.typing_games[ctx.author.id] = {
@@ -264,6 +269,7 @@ class Games(commands.Cog):
             speed = _phoneme_count(message.content) / elapsed * 60
             accuracy = _accuracy(expected, message.content)
             embed = discord.Embed(title="타자 연습", color=self.bot.embed_color)
+            embed.add_field(name="제시 문장", value=f"> {_typing_prompt(expected)}", inline=False)
             embed.description = (
                 f"타수: **{speed:.0f}타/분**\n"
                 f"입력 길이: **{len(message.content)}자** · 걸린 시간: **{elapsed:.2f}초**\n"

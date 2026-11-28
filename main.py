@@ -37,6 +37,7 @@ class FrenchToast(commands.Bot):
             case_insensitive=True,
             max_messages=5000,  # 수정/삭제 로그용 메시지 캐시
             activity=discord.Game(name=f"{PREFIX}도움"),
+            allowed_mentions=discord.AllowedMentions.none(),
         )
         self.storage = create_storage()
         self.embed_color = EMBED_COLOR
