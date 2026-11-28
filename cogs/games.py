@@ -135,38 +135,75 @@ class Games(commands.Cog):
         word = random.choice(starters or tuple(self.words))
         game: dict[str, object] = {
             "players": players, "bot_player": bot_player, "turn": 0,
-            "used": {word}, "last": word, "activity": time.monotonic(), "view": view,
+            "used": {word}, "words": [word], "last": word,
+            "turn_started": time.monotonic(), "remaining": {player: 30 for player in players},
+            "view": view, "message": None,
         }
         self.word_games[view.channel_id] = game
         view.stop()
         if view.message:
             await view.message.edit(content="끝말잇기를 시작했어요!", view=None)
-        await channel.send(f"끝말잇기를 시작해요! 첫 단어는 **{word}**\n<@{players[0]}> 차례예요. `{word[-1]}`(으)로 시작하는 단어를 입력하세요. 각 차례는 60초예요.", allowed_mentions=discord.AllowedMentions(users=True))
+        game["message"] = await channel.send(embed=self._word_embed(game))
         asyncio.create_task(self._expire_turn(channel, view.channel_id, game))
+
+    def _word_embed(self, game: dict[str, object]) -> discord.Embed:
+        players = game["players"]
+        turn_index = int(game["turn"])
+        current_player = players[turn_index]
+        elapsed = int(time.monotonic() - float(game["turn_started"]))
+        remaining = game["remaining"]
+        rows = []
+        for player in players:
+            if player == current_player:
+                seconds_left = max(0, int(remaining[player]) - elapsed)
+                rows.append(f"<@{player}> 남은 시간: {seconds_left}초 ({elapsed}초 전) <")
+            else:
+                rows.append(f"<@{player}> 남은 시간: {int(remaining[player])}초")
+        words = game["words"]
+        chain = " → ".join(words[-70:])
+        if len(words) > 70:
+            chain = "… → " + chain
+        embed = discord.Embed(title="끝말잇기", description="\n".join(rows), color=self.bot.embed_color)
+        embed.add_field(name="단어", value=chain[-1024:], inline=False)
+        if game.get("status"):
+            embed.set_footer(text=str(game["status"]))
+        elif game.get("delete_failed"):
+            embed.set_footer(text="입력 메시지를 지우려면 봇에 메시지 관리 권한을 주세요.")
+        return embed
+
+    async def _refresh_word_embed(self, game: dict[str, object]) -> None:
+        message = game.get("message")
+        if message:
+            await message.edit(embed=self._word_embed(game))
 
     async def _expire_turn(self, channel: discord.abc.Messageable, channel_id: int, game: dict[str, object]) -> None:
         while self.word_games.get(channel_id) is game:
-            remaining = 60 - (time.monotonic() - float(game["activity"]))
-            if remaining > 0:
-                await asyncio.sleep(remaining)
-                continue
+            await asyncio.sleep(2)
+            if self.word_games.get(channel_id) is not game:
+                return
             players = game["players"]
-            loser = players[game["turn"]]
-            players.pop(game["turn"])
+            current = players[game["turn"]]
+            elapsed = time.monotonic() - float(game["turn_started"])
+            seconds_left = float(game["remaining"][current]) - elapsed
+            if seconds_left > 0:
+                await self._refresh_word_embed(game)
+                continue
+            loser = players.pop(game["turn"])
             if len(players) <= 1:
                 self.word_games.pop(channel_id, None)
                 if game["bot_player"] == loser:
-                    await channel.send("제가 시간 안에 단어를 잇지 못했어요. 참가자 승리! 🎉")
+                    game["status"] = "제가 시간 안에 단어를 잇지 못했어요. 참가자 승리! 🎉"
                 else:
                     winner = players[0] if players else None
                     if winner == game["bot_player"]:
-                        await channel.send(f"<@{loser}> 시간 초과로 탈락했어요. 제가 이겼어요! 🎉")
+                        game["status"] = f"<@{loser}> 시간 초과로 탈락했어요. 제가 이겼어요! 🎉"
                     else:
-                        await channel.send(f"<@{loser}> 시간 초과로 탈락했어요. <@{winner}> 승리! 🎉")
+                        game["status"] = f"<@{loser}> 시간 초과로 탈락했어요. <@{winner}> 승리! 🎉"
+                await self._refresh_word_embed(game)
                 return
             game["turn"] %= len(players)
-            game["activity"] = time.monotonic()
-            await channel.send(f"<@{loser}> 시간 초과로 탈락했어요. 다음은 <@{players[game['turn']]}> 차례예요.")
+            game["turn_started"] = time.monotonic()
+            await self._refresh_word_embed(game)
 
     @commands.command(name="타자", aliases=["타자연습"])
     async def start_typing(self, ctx: commands.Context) -> None:
@@ -211,28 +248,39 @@ class Games(commands.Cog):
             return
         players = game["players"]
         current_id = players[game["turn"]]
+        if message.author.id not in players:
+            return
+        try:
+            await message.delete()
+        except discord.Forbidden:
+            game["delete_failed"] = True
+        except discord.HTTPException:
+            pass
         if message.author.id != current_id:
             return
         word = message.content.strip().lower()
         last = str(game["last"])
         used = game["used"]
         if word not in self.words:
-            await message.reply("사전에 없는 단어예요. 다시 입력해 주세요.", mention_author=False)
+            await message.channel.send("사전에 없는 단어예요. 다시 입력해 주세요.")
             return
         if len(word) < 2 or word[0] != last[-1]:
-            await message.reply(f"`{last[-1]}`(으)로 시작하는 단어를 입력해 주세요.", mention_author=False)
+            await message.channel.send(f"`{last[-1]}`(으)로 시작하는 단어를 입력해 주세요.")
             return
         if word in used:
-            await message.reply("이미 사용한 단어예요. 다른 단어를 입력해 주세요.", mention_author=False)
+            await message.channel.send("이미 사용한 단어예요. 다른 단어를 입력해 주세요.")
             return
         continuations = [candidate for candidate in self.words_by_first.get(word[-1], []) if candidate not in used]
         if not continuations:
-            await message.reply(f"**{word}**은 한방 단어라 사용할 수 없어요. 다른 단어를 입력해 주세요.", mention_author=False)
+            await message.channel.send(f"**{word}**은 한방 단어라 사용할 수 없어요. 다른 단어를 입력해 주세요.")
             return
+        elapsed = time.monotonic() - float(game["turn_started"])
+        game["remaining"][current_id] = max(0, int(game["remaining"][current_id]) - int(elapsed))
         used.add(word)
+        game["words"].append(word)
         game["last"] = word
-        game["activity"] = time.monotonic()
         game["turn"] = (game["turn"] + 1) % len(players)
+        game["turn_started"] = time.monotonic()
 
         if players[game["turn"]] == game["bot_player"]:
             candidates = [
@@ -242,16 +290,16 @@ class Games(commands.Cog):
             ]
             if not candidates:
                 self.word_games.pop(message.channel.id, None)
-                await message.reply(f"**{word}**! 제가 이을 수 있는 단어가 없어요. 참가자 승리! 🎉", mention_author=False)
+                game["status"] = "제가 이을 단어를 찾지 못했어요. 참가자 승리! 🎉"
+                await self._refresh_word_embed(game)
                 return
             reply = random.choice(candidates)
             used.add(reply)
+            game["words"].append(reply)
             game["last"] = reply
-            game["activity"] = time.monotonic()
             game["turn"] = (game["turn"] + 1) % len(players)
-            await message.reply(f"**{reply}**! <@{players[game['turn']]}> 차례예요. `{reply[-1]}`(으)로 이어주세요.", mention_author=False, allowed_mentions=discord.AllowedMentions(users=True))
-        else:
-            await message.channel.send(f"<@{players[game['turn']]}> 차례예요. `{word[-1]}`(으)로 이어주세요.", allowed_mentions=discord.AllowedMentions(users=True))
+            game["turn_started"] = time.monotonic()
+        await self._refresh_word_embed(game)
 
 
 async def setup(bot: commands.Bot) -> None:

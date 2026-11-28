@@ -35,7 +35,7 @@ Python(discord.py) 디스코드 봇 · 접두사 `+` · Render.com 무료 플랜
 3. 같은 Bot 탭의 **Privileged Gateway Intents** 에서 아래 두 개 **반드시 켜기**
    - `SERVER MEMBERS INTENT` (입장/퇴장 감지)
    - `MESSAGE CONTENT INTENT` (`+` 명령어 인식)
-4. **OAuth2 → URL Generator**: scope `bot`, 권한 `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `View Channels`, (선택) `Manage Messages` → 생성된 URL 로 서버에 초대
+4. **OAuth2 → URL Generator**: scope `bot`, 권한 `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `View Channels`, `Manage Messages` → 생성된 URL 로 서버에 초대. `Manage Messages`는 끝말잇기 입력 메시지를 지우는 데 필요합니다.
 
 ## 2. 설정 저장용 MongoDB (무료)
 
