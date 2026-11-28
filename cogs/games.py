@@ -230,9 +230,13 @@ class Games(commands.Cog):
             await ctx.reply("문장 자료를 읽지 못했어요.", mention_author=False)
             return
         sentence = random.choice(self.sentences)
-        await ctx.reply(f"> {_typing_prompt(sentence)}", mention_author=False)
+        prompt_message = await ctx.reply(
+            f"> {_typing_prompt(sentence)}\n-# <t:{int(time.time())}:R>",
+            mention_author=False,
+        )
         self.typing_games[ctx.author.id] = {
-            "channel": ctx.channel.id, "sentence": sentence, "started": time.monotonic(),
+            "channel": ctx.channel.id, "sentence": sentence,
+            "started": time.monotonic(), "prompt_message": prompt_message,
         }
 
     @commands.command(name="타자취소")
@@ -260,8 +264,14 @@ class Games(commands.Cog):
             speed = _phoneme_count(message.content) / elapsed * 60
             accuracy = _accuracy(expected, message.content)
             embed = discord.Embed(title="타자 연습", color=self.bot.embed_color)
-            embed.description = f"타수: {speed:.0f}\n정확도: {accuracy:.2f}%"
-            await message.reply(embed=embed, mention_author=False)
+            embed.description = (
+                f"타수: **{speed:.0f}타/분**\n"
+                f"입력 길이: **{len(message.content)}자** · 걸린 시간: **{elapsed:.2f}초**\n"
+                f"정확도: **{accuracy:.2f}%**"
+            )
+            prompt_message = typing.get("prompt_message")
+            if isinstance(prompt_message, discord.Message):
+                await prompt_message.edit(content=None, embed=embed)
             return
 
         game = self.word_games.get(message.channel.id)
