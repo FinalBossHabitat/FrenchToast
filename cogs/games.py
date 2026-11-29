@@ -281,10 +281,13 @@ class Games(commands.Cog):
             for first in _initial_variants(last[-1])
             for candidate in self.words_by_first.get(first, [])
         }
-        # A word with no available continuation is legal and wins immediately
-        # by eliminating the next player. Keep it in the search candidates.
+        # The game rejects dictionary-level one-shot words as input, so the bot
+        # must not choose them either. A move can still become a winning trap
+        # when all of its dictionary continuations have already been used.
         return [candidate for candidate in candidates
-                if candidate not in used and len(candidate) >= 2]
+                if candidate not in used and len(candidate) >= 2
+                and any(self.words_by_first.get(first)
+                        for first in _initial_variants(candidate[-1]))]
 
     def _choose_bot_word(self, last: str, used: set[str], restarting: bool) -> str | None:
         node_budget = 1_500
