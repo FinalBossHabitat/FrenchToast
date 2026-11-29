@@ -449,32 +449,42 @@ class Games(commands.Cog):
             game["status"] = "이어갈 수 있는 단어를 모두 사용했어요."
             await self._refresh_word_embed(game)
             return
-        # Evaluate the opponent's best reply, not just the most favorable one
-        # for the bot. This avoids moves that let the opponent force the bot
-        # into a dead end, while still preferring narrow replies when equally
-        # safe options exist.
-        def continuations(word: str, excluded: set[str]) -> list[str]:
+        # Preserve combo play without searching the entire reply tree. Build
+        # the currently available first-syllable buckets once, then score a
+        # bounded shortlist of candidates against a sample of opponent replies.
+        available_by_first = {
+            first: [word for word in bucket if word not in used]
+            for first, bucket in self.words_by_first.items()
+        }
+
+        def available_replies(word: str) -> list[str]:
             return [item for first in _initial_variants(word[-1])
-                    for item in self.words_by_first.get(first, [])
-                    if item not in excluded]
+                    for item in available_by_first.get(first, [])]
+
+        def escape_count(word: str, excluded: set[str]) -> int:
+            # Words are stored in exactly one first-syllable bucket, so these
+            # counts can be combined without scanning each bucket again.
+            return sum(len(available_by_first.get(first, [])) for first in _initial_variants(word[-1])
+                       ) - sum(1 for item in excluded if item[0] in _initial_variants(word[-1]))
+
+        shortlist = random.sample(candidates, min(128, len(candidates)))
 
         def combo_score(candidate: str) -> tuple[int, int, float]:
-            after_candidate = used | {candidate}
-            replies = continuations(candidate, after_candidate)
+            replies = available_replies(candidate)
+            # Candidate itself is now used, so it cannot be an opponent reply.
+            replies = [item for item in replies if item != candidate]
             if not replies:
-                return (len(self.words), 0, random.random())
-            # The opponent will choose the reply that leaves the bot with the
-            # fewest options. Maximize that worst-case escape count.
-            worst_escape = len(self.words)
-            for opponent_word in replies:
-                after_reply = after_candidate | {opponent_word}
-                escape_count = len(continuations(opponent_word, after_reply))
-                worst_escape = min(worst_escape, escape_count)
-            # Prioritize safety against forced combos. Among equally safe
-            # moves, a narrower reply set helps the bot start its own combo.
+                return (0, 0, random.random())
+            sampled_replies = random.sample(replies, min(24, len(replies)))
+            worst_escape = min(
+                escape_count(opponent_word, {candidate, opponent_word})
+                for opponent_word in sampled_replies
+            )
+            # Prefer moves that leave the opponent fewer replies, while
+            # avoiding sampled replies that leave the bot without an escape.
             return (-worst_escape, len(replies), random.random())
 
-        reply = min(candidates, key=combo_score)
+        reply = min(shortlist, key=combo_score)
         used.add(reply)
         game["words"].append(reply)
         game["last"] = reply
