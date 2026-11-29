@@ -208,7 +208,19 @@ class Games(commands.Cog):
             else:
                 rows.append(f"{marker}<@{player}>")
         words = game["words"]
-        chain = " → ".join(words[-70:])
+        visible_words = words[-70:]
+        lines: list[str] = []
+        line_words: list[str] = []
+        for item in visible_words:
+            if item == "\n":
+                if line_words:
+                    lines.append(" → ".join(line_words))
+                    line_words = []
+            else:
+                line_words.append(item)
+        if line_words:
+            lines.append(" → ".join(line_words))
+        chain = "\n".join(lines)
         if len(words) > 70:
             chain = "… → " + chain
         embed = discord.Embed(title="끝말잇기", description="\n".join(rows), color=self.bot.embed_color)
@@ -249,6 +261,9 @@ class Games(commands.Cog):
         # Reward every player still in the game when someone is eliminated.
         for player in players:
             game["remaining"][player] = min(30.0, float(game["remaining"][player]) + 5.0)
+        # The next surviving player starts a fresh word chain.
+        game["restart_chain"] = True
+        game["words"].append("\n")
         game["turn"] %= len(players)
         game["turn_started"] = time.monotonic()
         current = players[game["turn"]]
@@ -257,6 +272,10 @@ class Games(commands.Cog):
         game["turn_token"] = turn_token + 1
         await self._refresh_word_embed(game)
         asyncio.create_task(self._expire_turn(channel, channel_id, game, turn_token + 1, remaining))
+        if current == game.get("bot_player"):
+            asyncio.create_task(self._play_bot_turn(
+                channel, channel_id, game, turn_token + 1, str(game["last"]),
+            ))
 
     @commands.command(name="타자", aliases=["타자연습"])
     async def start_typing(self, ctx: commands.Context) -> None:
@@ -352,7 +371,8 @@ class Games(commands.Cog):
             game["status"] = f"'{word}'은 없는 단어에요"
             await self._refresh_word_embed(game)
             return
-        if len(word) < 2 or not _can_follow(last, word):
+        restarting = bool(game.get("restart_chain"))
+        if len(word) < 2 or (not restarting and not _can_follow(last, word)):
             game["status"] = f"'{last[-1]}'(으)로 시작하는 단어를 입력해 주세요."
             await self._refresh_word_embed(game)
             return
@@ -375,6 +395,7 @@ class Games(commands.Cog):
         used.add(word)
         game["words"].append(word)
         game["last"] = word
+        game.pop("restart_chain", None)
         if not continuations:
             self.word_games.pop(message.channel.id, None)
             game["winner"] = current_id
@@ -394,47 +415,54 @@ class Games(commands.Cog):
 
         if players[game["turn"]] == game["bot_player"]:
             bot_turn_token = int(game["turn_token"])
-            bot_turn_started = time.monotonic()
-            await asyncio.sleep(random.uniform(2.0, 4.0))
-            if (self.word_games.get(message.channel.id) is not game
-                    or int(game.get("turn_token", 0)) != bot_turn_token
-                    or players[game["turn"]] != game["bot_player"]):
-                return
-            # The bot's thinking delay is part of its turn, so charge it to
-            # the bot's clock just as elapsed time is charged for human turns.
-            bot_id = int(game["bot_player"])
-            game["remaining"][bot_id] = max(
-                0.0,
-                float(game["remaining"][bot_id]) - (time.monotonic() - bot_turn_started),
-            )
-            candidates = [
-                candidate for first in _initial_variants(word[-1])
-                for candidate in self.words_by_first.get(first, [])
-                if candidate not in used
-                and any(next_word not in used and next_word != candidate
-                        for first in _initial_variants(candidate[-1])
-                        for next_word in self.words_by_first.get(first, []))
-            ]
-            if not candidates:
-                self.word_games.pop(message.channel.id, None)
-                game["winner"] = current_id
-                game["turn"] = 0
-                game["status"] = "이어갈 수 있는 단어를 모두 사용했어요."
-                await self._refresh_word_embed(game)
-                return
-            reply = random.choice(candidates)
-            used.add(reply)
-            game["words"].append(reply)
-            game["last"] = reply
-            game["turn"] = (game["turn"] + 1) % len(players)
-            game["turn_started"] = time.monotonic()
-            next_player = players[game["turn"]]
-            game["turn_deadline"] = time.time() + float(game["remaining"][next_player])
-            game["turn_token"] = int(game.get("turn_token", 0)) + 1
-            asyncio.create_task(self._expire_turn(
-                message.channel, message.channel.id, game,
-                int(game["turn_token"]), float(game["remaining"][next_player]),
-            ))
+            asyncio.create_task(self._play_bot_turn(message.channel, message.channel.id, game, bot_turn_token, word))
+        await self._refresh_word_embed(game)
+
+    async def _play_bot_turn(
+        self, channel: discord.abc.Messageable, channel_id: int,
+        game: dict[str, object], turn_token: int, previous_word: str,
+    ) -> None:
+        await asyncio.sleep(random.uniform(1.0, 3.0))
+        players = game["players"]
+        if (self.word_games.get(channel_id) is not game
+                or int(game.get("turn_token", 0)) != turn_token
+                or players[game["turn"]] != game["bot_player"]):
+            return
+        bot_id = int(game["bot_player"])
+        game["remaining"][bot_id] = max(
+            0.0, float(game["remaining"][bot_id]) - (time.monotonic() - float(game["turn_started"])),
+        )
+        used = game["used"]
+        restarting = bool(game.get("restart_chain"))
+        candidates = [
+            candidate for candidate in (self.words if restarting else [
+                item for first in _initial_variants(previous_word[-1])
+                for item in self.words_by_first.get(first, [])
+            ])
+            if candidate not in used
+            and any(next_word not in used and next_word != candidate
+                    for first in _initial_variants(candidate[-1])
+                    for next_word in self.words_by_first.get(first, []))
+        ]
+        if not candidates:
+            self.word_games.pop(channel_id, None)
+            game["winner"] = next(player for player in players if player != bot_id)
+            game["turn"] = 0
+            game["status"] = "이어갈 수 있는 단어를 모두 사용했어요."
+            await self._refresh_word_embed(game)
+            return
+        reply = random.choice(candidates)
+        used.add(reply)
+        game["words"].append(reply)
+        game["last"] = reply
+        game.pop("restart_chain", None)
+        game["turn"] = (game["turn"] + 1) % len(players)
+        game["turn_started"] = time.monotonic()
+        next_player = players[game["turn"]]
+        game["turn_deadline"] = time.time() + float(game["remaining"][next_player])
+        game["turn_token"] = turn_token + 1
+        asyncio.create_task(self._expire_turn(channel, channel_id, game, turn_token + 1,
+                                              float(game["remaining"][next_player])))
         await self._refresh_word_embed(game)
 
 
