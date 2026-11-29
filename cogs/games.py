@@ -287,9 +287,15 @@ class Games(commands.Cog):
                 if candidate not in used and candidate != word]
 
     def _available_follower_count(self, word: str, used: set[str]) -> int:
-        return sum(1 for first in _initial_variants(word[-1])
-                   for candidate in self.words_by_first.get(first, ())
-                   if candidate != word and candidate not in used)
+        firsts = _initial_variants(word[-1])
+        total = sum(len(self.words_by_first.get(first, ())) for first in firsts)
+        # The dictionary is much larger than a single game's history. Count
+        # unavailable words from `used` instead of rescanning every candidate
+        # in the relevant dictionary buckets at every search node.
+        unavailable = sum(1 for candidate in used if candidate and candidate[0] in firsts)
+        if word not in used and word[0] in firsts:
+            unavailable += 1  # the game never permits a word to follow itself
+        return max(0, total - unavailable)
 
     def _choose_starter(self, used: set[str]) -> str | None:
         candidates = self.starter_words
@@ -688,7 +694,9 @@ class Games(commands.Cog):
         self, channel: discord.abc.Messageable, channel_id: int,
         game: dict[str, object], turn_token: int, previous_word: str,
     ) -> None:
-        await asyncio.sleep(random.uniform(0.6, 1.2))
+        # Keep a short, consistent pause for readability while avoiding the
+        # old 0.6–1.2s random delay becoming the dominant part of a turn.
+        await asyncio.sleep(random.uniform(0.2, 0.45))
         players = game["players"]
         if (self.word_games.get(channel_id) is not game
                 or int(game.get("turn_token", 0)) != turn_token
