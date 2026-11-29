@@ -417,11 +417,18 @@ class Games(commands.Cog):
         while len(players) > 1:
             current = players[game["turn"]]
             if game.get("restart_chain"):
-                has_move = any(
-                    candidate not in game["used"] and len(candidate) >= 2
+                starters = [
+                    candidate for candidate in self.words
+                    if candidate not in game["used"] and len(candidate) >= 2
                     and self._available_followers(candidate, game["used"] | {candidate})
-                    for candidate in self.words
-                )
+                ]
+                has_move = bool(starters)
+                if has_move:
+                    starter = random.choice(starters)
+                    game["used"].add(starter)
+                    game["words"].append(starter)
+                    game["last"] = starter
+                    game.pop("restart_chain", None)
             else:
                 has_move = bool(self._available_followers(str(game["last"]), game["used"]))
             if has_move:
