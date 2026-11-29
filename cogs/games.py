@@ -341,6 +341,8 @@ class Games(commands.Cog):
             self.word_games.pop(channel_id, None)
             game["winner"] = players[0]
             game["turn"] = 0
+            if eliminated_this_turn:
+                game["status"] = self._elimination_status(game, eliminated_this_turn, str(game["last"]))
             await self._refresh_word_embed(game)
             return False
 
@@ -373,6 +375,7 @@ class Games(commands.Cog):
             self.word_games.pop(channel_id, None)
             game["winner"] = players[0] if players else None
             game["turn"] = 0
+            game["status"] = self._elimination_status(game, [loser], str(game["last"]))
             await self._refresh_word_embed(game)
             return
         # Reward every player still in the game when someone is eliminated.
@@ -394,8 +397,9 @@ class Games(commands.Cog):
     def _elimination_status(self, game: dict[str, object], eliminated: list[int], word: str) -> str:
         used = game["used"]
         options = [candidate for first in _initial_variants(word[-1])
-                   for candidate in self.words_by_first.get(first, []) if candidate != word]
-        options.sort(key=lambda candidate: (candidate in used, candidate))
+                   for candidate in self.words_by_first.get(first, [])
+                   if candidate != word and candidate not in used]
+        options.sort()
         names = ", ".join(options[:12]) if options else "이어갈 수 있는 단어 없음"
         mention = " ".join(f"<@{user_id}> 탈락!" for user_id in eliminated)
         stamp = int(time.time())
