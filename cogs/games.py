@@ -14,6 +14,38 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 ZERO_WIDTH_SPACE = "\u200b"
 
 
+def _initial_variants(syllable: str) -> set[str]:
+    """Return syllables connected by the Korean initial-sound rule (두음법칙)."""
+    if not syllable or not (0xAC00 <= ord(syllable) <= 0xD7A3):
+        return {syllable}
+    code = ord(syllable) - 0xAC00
+    initial, rest = divmod(code, 588)
+    vowel, final = divmod(rest, 28)
+    # ㄴ/ㄹ change to ㅇ before 이, 야, 여, 요, 유; ㄹ also does so before
+    # 얘, 예. Elsewhere ㄹ changes to ㄴ. Keep both directions available.
+    allowed_to_ieung = {2, 3, 6, 7, 12, 17, 20}
+    initials = {initial}
+    if initial == 5:  # ㄹ
+        initials.add(2)  # ㄹ → ㄴ
+        if vowel in allowed_to_ieung:
+            initials.add(11)  # ㅇ
+    elif initial == 2 and vowel in {6, 7, 12, 17, 20}:
+        initials.add(11)  # ㄴ → ㅇ
+    variants = {chr(0xAC00 + onset * 588 + vowel * 28 + final) for onset in initials}
+    # Invert the mapping too: a final ㄴ/ㅇ may link to the corresponding ㄹ/ㄴ word.
+    if initial == 11 and vowel in allowed_to_ieung:
+        variants.add(chr(0xAC00 + 5 * 588 + vowel * 28 + final))
+    if initial == 11 and vowel in {6, 7, 12, 17, 20}:
+        variants.add(chr(0xAC00 + 2 * 588 + vowel * 28 + final))
+    if initial == 2 and vowel not in allowed_to_ieung:
+        variants.add(chr(0xAC00 + 5 * 588 + vowel * 28 + final))
+    return variants
+
+
+def _can_follow(last: str, word: str) -> bool:
+    return len(last) > 0 and len(word) > 0 and word[0] in _initial_variants(last[-1])
+
+
 def _load_lines(filename: str) -> list[str]:
     try:
         return [line.strip() for line in (DATA_DIR / filename).read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -137,7 +169,9 @@ class Games(commands.Cog):
         else:
             players = list(view.players)
             bot_player = None
-        starters = [word for word in self.words if self.words_by_first.get(word[-1])]
+        starters = [word for word in self.words if any(
+            self.words_by_first.get(first) for first in _initial_variants(word[-1])
+        )]
         word = random.choice(starters or tuple(self.words))
         game: dict[str, object] = {
             "players": players, "all_players": list(players), "eliminated": set(), "winner": None,
@@ -315,7 +349,7 @@ class Games(commands.Cog):
             game["status"] = f"'{word}'은 없는 단어에요"
             await self._refresh_word_embed(game)
             return
-        if len(word) < 2 or word[0] != last[-1]:
+        if len(word) < 2 or not _can_follow(last, word):
             game["status"] = f"'{last[-1]}'(으)로 시작하는 단어를 입력해 주세요."
             await self._refresh_word_embed(game)
             return
@@ -323,8 +357,11 @@ class Games(commands.Cog):
             game["status"] = "이미 사용한 단어예요. 다른 단어를 입력해 주세요."
             await self._refresh_word_embed(game)
             return
-        continuations = [candidate for candidate in self.words_by_first.get(word[-1], []) if candidate not in used and candidate != word]
-        if not continuations:
+        dictionary_continuations = [candidate for first in _initial_variants(word[-1])
+                                    for candidate in self.words_by_first.get(first, [])
+                                    if candidate != word]
+        continuations = [candidate for candidate in dictionary_continuations if candidate not in used]
+        if not dictionary_continuations:
             game["status"] = f"'{word}'은 한방단어에요"
             await self._refresh_word_embed(game)
             return
@@ -335,6 +372,13 @@ class Games(commands.Cog):
         used.add(word)
         game["words"].append(word)
         game["last"] = word
+        if not continuations:
+            self.word_games.pop(message.channel.id, None)
+            game["winner"] = current_id
+            game["turn"] = 0
+            game["status"] = "이어갈 수 있는 단어를 모두 사용했어요."
+            await self._refresh_word_embed(game)
+            return
         game["turn"] = (game["turn"] + 1) % len(players)
         game["turn_started"] = time.monotonic()
         next_player = players[game["turn"]]
@@ -346,14 +390,25 @@ class Games(commands.Cog):
         ))
 
         if players[game["turn"]] == game["bot_player"]:
+            bot_turn_token = int(game["turn_token"])
+            await asyncio.sleep(random.uniform(0.1, 2.0))
+            if (self.word_games.get(message.channel.id) is not game
+                    or int(game.get("turn_token", 0)) != bot_turn_token
+                    or players[game["turn"]] != game["bot_player"]):
+                return
             candidates = [
-                candidate for candidate in self.words_by_first.get(word[-1], [])
+                candidate for first in _initial_variants(word[-1])
+                for candidate in self.words_by_first.get(first, [])
                 if candidate not in used
-                and any(next_word not in used and next_word != candidate for next_word in self.words_by_first.get(candidate[-1], []))
+                and any(next_word not in used and next_word != candidate
+                        for first in _initial_variants(candidate[-1])
+                        for next_word in self.words_by_first.get(first, []))
             ]
             if not candidates:
                 self.word_games.pop(message.channel.id, None)
                 game["winner"] = current_id
+                game["turn"] = 0
+                game["status"] = "이어갈 수 있는 단어를 모두 사용했어요."
                 await self._refresh_word_embed(game)
                 return
             reply = random.choice(candidates)
