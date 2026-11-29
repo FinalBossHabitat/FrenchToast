@@ -246,6 +246,9 @@ class Games(commands.Cog):
             game["turn"] = 0
             await self._refresh_word_embed(game)
             return
+        # Reward every player still in the game when someone is eliminated.
+        for player in players:
+            game["remaining"][player] = min(30.0, float(game["remaining"][player]) + 5.0)
         game["turn"] %= len(players)
         game["turn_started"] = time.monotonic()
         current = players[game["turn"]]
@@ -391,11 +394,19 @@ class Games(commands.Cog):
 
         if players[game["turn"]] == game["bot_player"]:
             bot_turn_token = int(game["turn_token"])
+            bot_turn_started = time.monotonic()
             await asyncio.sleep(random.uniform(2.0, 4.0))
             if (self.word_games.get(message.channel.id) is not game
                     or int(game.get("turn_token", 0)) != bot_turn_token
                     or players[game["turn"]] != game["bot_player"]):
                 return
+            # The bot's thinking delay is part of its turn, so charge it to
+            # the bot's clock just as elapsed time is charged for human turns.
+            bot_id = int(game["bot_player"])
+            game["remaining"][bot_id] = max(
+                0.0,
+                float(game["remaining"][bot_id]) - (time.monotonic() - bot_turn_started),
+            )
             candidates = [
                 candidate for first in _initial_variants(word[-1])
                 for candidate in self.words_by_first.get(first, [])
