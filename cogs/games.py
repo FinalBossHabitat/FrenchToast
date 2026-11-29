@@ -177,6 +177,8 @@ class Games(commands.Cog):
                       for first in _initial_variants(word[-1]))
             for word in self.bot_words
         }
+        # Reuse the precomputed list when starting or restarting a chain.
+        self.starter_words = self.bot_words
         self.combo_next: dict[str, list[str]] = {}
         for source, target in _load_combo_edges("word_combos.txt"):
             if source in self.words and target in self.words and _can_follow(source, target):
@@ -204,28 +206,21 @@ class Games(commands.Cog):
         else:
             players = list(view.players)
             bot_player = None
-        starters = [word for word in self.words if any(
-            self.words_by_first.get(first) for first in _initial_variants(word[-1])
-        )]
-        word = random.choice(starters or tuple(self.words))
+        word = random.choice(self.starter_words or tuple(self.words))
         game: dict[str, object] = {
             "players": players, "all_players": list(players), "eliminated": set(), "winner": None,
             "bot_player": bot_player, "turn": 0,
             "used": {word}, "words": [word], "last": word,
-            "turn_started": time.monotonic(), "turn_deadline": time.time() + 33,
+            "turn_started": time.monotonic(), "turn_deadline": time.time() + 30,
             "remaining": {player: 30 for player in players},
             "view": view, "message": None,
+            "status": f"시작 시간: <t:{int(time.time())}:R> · 주제어를 확인하고 바로 시작해 주세요.",
         }
         self.word_games[view.channel_id] = game
         view.stop()
         if view.message:
             await view.message.edit(content="끝말잇기를 시작했어요!", view=None)
         game["message"] = await channel.send(embed=self._word_embed(game))
-        game["status"] = f"시작 시간: <t:{int(time.time())}:R> · 3초 동안 주제어를 읽어 주세요."
-        await self._refresh_word_embed(game)
-        await asyncio.sleep(3)
-        if self.word_games.get(view.channel_id) is not game:
-            return
         game.pop("status", None)
         game["turn_started"] = time.monotonic()
         game["turn_deadline"] = time.time() + 30
@@ -291,6 +286,24 @@ class Games(commands.Cog):
                 for candidate in self.words_by_first.get(first, [])
                 if candidate not in used and candidate != word]
 
+    def _available_follower_count(self, word: str, used: set[str]) -> int:
+        return sum(1 for first in _initial_variants(word[-1])
+                   for candidate in self.words_by_first.get(first, ())
+                   if candidate != word and candidate not in used)
+
+    def _choose_starter(self, used: set[str]) -> str | None:
+        candidates = self.starter_words
+        # In normal play a random sample finds a usable starter quickly. The
+        # exhaustive fallback preserves correctness near the end of a game.
+        sample_size = min(64, len(candidates))
+        for candidate in random.sample(candidates, sample_size):
+            if candidate not in used and self._available_follower_count(candidate, used | {candidate}):
+                return candidate
+        for candidate in candidates:
+            if candidate not in used and self._available_follower_count(candidate, used | {candidate}):
+                return candidate
+        return None
+
     def _bot_moves(self, last: str, used: set[str], restarting: bool) -> list[str]:
         if restarting:
             candidates = self.bot_words
@@ -314,8 +327,13 @@ class Games(commands.Cog):
         nodes = 0
         cache: dict[tuple[str, frozenset[str], int], int] = {}
 
+        combo_reach_cache: dict[tuple[str, frozenset[str]], int] = {}
+
         def combo_reach(position: str, unavailable: set[str], limit: int = 24) -> int:
             """Count the longest usable registered combo continuation, without cycles."""
+            key = (position, frozenset(unavailable))
+            if key in combo_reach_cache:
+                return combo_reach_cache[key]
             best = 0
             stack = [(position, frozenset(unavailable), 0)]
             while stack:
@@ -327,12 +345,13 @@ class Games(commands.Cog):
                 for target in self.combo_next.get(current, ()):
                     if target in seen or target not in self.words or not _can_follow(current, target):
                         continue
-                    if not any(self.words_by_first.get(first) for first in _initial_variants(target[-1])):
+                    if self.bot_follower_counts.get(target, 0) == 0:
                         continue
                     advanced = True
                     stack.append((target, seen | {target}, depth + 1))
                 if not advanced:
                     best = max(best, depth)
+            combo_reach_cache[key] = best
             return best
 
         def ordered_moves(position: str, unavailable: set[str], reset: bool, width: int) -> list[str]:
@@ -342,7 +361,7 @@ class Games(commands.Cog):
 
             def rank(word: str) -> tuple[int, int, int, str]:
                 count = follower_count(word)
-                reach = combo_reach(word, unavailable | {word})
+                reach = combo_reach(word, unavailable | {word}) if self.combo_next.get(word) else 0
                 return (0 if count == 0 else 1, -reach, count, word)
 
             return heapq.nsmallest(width, moves, key=rank)
@@ -365,7 +384,7 @@ class Games(commands.Cog):
             best = -mate
             for move in moves:
                 next_used = unavailable | {move}
-                if not self._available_followers(move, next_used):
+                if self._available_follower_count(move, next_used) == 0:
                     value = mate - depth
                 else:
                     value = -search(move, next_used, depth - 1, -beta, -alpha)
@@ -379,12 +398,9 @@ class Games(commands.Cog):
         moves = self._bot_moves(last, used, restarting)
         if not moves:
             return None
-        def root_follower_count(word: str) -> int:
-            return len(self._available_followers(word, used | {word}))
-
         def root_rank(word: str) -> tuple[int, int, int, str]:
             count = self.bot_follower_counts.get(word, 0)
-            reach = combo_reach(word, used | {word})
+            reach = combo_reach(word, used | {word}) if self.combo_next.get(word) else 0
             return (0 if count == 0 else 1, -reach, count, word)
 
         moves = heapq.nsmallest(root_width, moves, key=root_rank)
@@ -399,7 +415,7 @@ class Games(commands.Cog):
                     complete = False
                     break
                 next_used = used | {move}
-                if root_follower_count(move) == 0:
+                if self._available_follower_count(move, next_used) == 0:
                     value = mate
                 else:
                     # Curated combo reach orders moves; deeper passes can follow
@@ -432,21 +448,16 @@ class Games(commands.Cog):
         while len(players) > 1:
             current = players[game["turn"]]
             if game.get("restart_chain"):
-                starters = [
-                    candidate for candidate in self.words
-                    if candidate not in game["used"] and len(candidate) >= 2
-                    and self._available_followers(candidate, game["used"] | {candidate})
-                ]
-                has_move = bool(starters)
-                if has_move:
-                    starter = random.choice(starters)
+                starter = self._choose_starter(game["used"])
+                has_move = starter is not None
+                if starter:
                     game["used"].add(starter)
                     game["words"].append(starter)
                     game["last"] = starter
                     game.pop("restart_chain", None)
                     restart_word = starter
             else:
-                has_move = bool(self._available_followers(str(game["last"]), game["used"]))
+                has_move = self._available_follower_count(str(game["last"]), game["used"]) > 0
             if has_move:
                 break
             players.pop(game["turn"])
