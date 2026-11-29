@@ -436,7 +436,7 @@ class Games(commands.Cog):
             game["turn"] %= len(players)
 
         if eliminated_this_turn and len(players) > 1:
-            game["status"] = self._elimination_status(game, eliminated_this_turn, str(game["last"]))
+            game["status"] = self._elimination_status(game, eliminated_this_turn)
             await self._refresh_word_embed(game)
             await asyncio.sleep(3)
             if self.word_games.get(channel_id) is not game:
@@ -449,7 +449,7 @@ class Games(commands.Cog):
             game["turn"] = 0
             if eliminated_this_turn:
                 game["status"] = self._elimination_status(
-                    game, eliminated_this_turn, str(game["last"]), finished=True,
+                    game, eliminated_this_turn, finished=True,
                 )
             await self._refresh_word_embed(game)
             return False
@@ -483,7 +483,7 @@ class Games(commands.Cog):
             self.word_games.pop(channel_id, None)
             game["winner"] = players[0] if players else None
             game["turn"] = 0
-            game["status"] = self._elimination_status(game, [loser], str(game["last"]), finished=True)
+            game["status"] = self._elimination_status(game, [loser], finished=True)
             await self._refresh_word_embed(game)
             return
         # Reward every player still in the game when someone is eliminated.
@@ -494,7 +494,7 @@ class Games(commands.Cog):
         game["words"].append("\n")
         game["turn"] %= len(players)
         game["status"] = "제한 시간 초과로 탈락했어요. 새 단어로 이어갑니다."
-        game["status"] = self._elimination_status(game, [loser], str(game["last"]))
+        game["status"] = self._elimination_status(game, [loser])
         await self._refresh_word_embed(game)
         await asyncio.sleep(3)
         if self.word_games.get(channel_id) is not game:
@@ -503,15 +503,10 @@ class Games(commands.Cog):
         await self._advance_word_turn(channel, channel_id, game, turn_token + 1)
 
     def _elimination_status(
-        self, game: dict[str, object], eliminated: list[int], word: str, *, finished: bool = False,
+        self, game: dict[str, object], eliminated: list[int], *, finished: bool = False,
     ) -> str:
-        used = game["used"]
-        options = [candidate for first in _initial_variants(word[-1])
-                   for candidate in self.words_by_first.get(first, [])
-                   if candidate != word and candidate not in used]
-        next_word = random.choice(options) if options else "없음"
         mention = " ".join(f"<@{user_id}> 탈락!" for user_id in eliminated)
-        status = f"{mention} · 이어갈 단어: {next_word}"
+        status = mention
         if not finished:
             status += f" · 남은 시간: <t:{int(time.time())}:R>"
         return status
