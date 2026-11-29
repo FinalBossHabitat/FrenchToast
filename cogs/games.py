@@ -197,7 +197,7 @@ class Games(commands.Cog):
         eliminated = game.get("eliminated", set())
         winner = game.get("winner")
         for player in game.get("all_players", players):
-            marker = ":skull_crossbones: " if player in eliminated else ":tada: " if player == winner else ""
+            marker = "☠️ " if player in eliminated else ":tada: " if player == winner else ""
             if winner is not None:
                 rows.append(f"{marker}<@{player}>")
             elif player == current_player:
@@ -361,8 +361,6 @@ class Games(commands.Cog):
         except discord.HTTPException:
             pass
         if message.author.id != current_id:
-            game["status"] = "아직 본인 차례가 아니에요."
-            await self._refresh_word_embed(game)
             return
         word = message.content.strip().lower()
         last = str(game["last"])
@@ -451,7 +449,32 @@ class Games(commands.Cog):
             game["status"] = "이어갈 수 있는 단어를 모두 사용했어요."
             await self._refresh_word_embed(game)
             return
-        reply = random.choice(candidates)
+        # Evaluate the opponent's best reply, not just the most favorable one
+        # for the bot. This avoids moves that let the opponent force the bot
+        # into a dead end, while still preferring narrow replies when equally
+        # safe options exist.
+        def continuations(word: str, excluded: set[str]) -> list[str]:
+            return [item for first in _initial_variants(word[-1])
+                    for item in self.words_by_first.get(first, [])
+                    if item not in excluded]
+
+        def combo_score(candidate: str) -> tuple[int, int, float]:
+            after_candidate = used | {candidate}
+            replies = continuations(candidate, after_candidate)
+            if not replies:
+                return (len(self.words), 0, random.random())
+            # The opponent will choose the reply that leaves the bot with the
+            # fewest options. Maximize that worst-case escape count.
+            worst_escape = len(self.words)
+            for opponent_word in replies:
+                after_reply = after_candidate | {opponent_word}
+                escape_count = len(continuations(opponent_word, after_reply))
+                worst_escape = min(worst_escape, escape_count)
+            # Prioritize safety against forced combos. Among equally safe
+            # moves, a narrower reply set helps the bot start its own combo.
+            return (-worst_escape, len(replies), random.random())
+
+        reply = min(candidates, key=combo_score)
         used.add(reply)
         game["words"].append(reply)
         game["last"] = reply
