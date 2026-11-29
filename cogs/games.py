@@ -161,6 +161,22 @@ class Games(commands.Cog):
         for word in self.words:
             if len(word) >= 2:
                 self.words_by_first.setdefault(word[0], []).append(word)
+        # Index legal bot candidates by the previous word's final syllable.
+        # Search visits many positions, so rebuilding this union from the whole
+        # dictionary at every node is prohibitively expensive.
+        self.bot_words = [
+            word for word in self.words
+            if len(word) >= 2
+            and any(self.words_by_first.get(first) for first in _initial_variants(word[-1]))
+        ]
+        self.bot_words_by_first: dict[str, list[str]] = {}
+        for word in self.bot_words:
+            self.bot_words_by_first.setdefault(word[0], []).append(word)
+        self.bot_follower_counts = {
+            word: sum(len(self.words_by_first.get(first, ()))
+                      for first in _initial_variants(word[-1]))
+            for word in self.bot_words
+        }
         self.combo_next: dict[str, list[str]] = {}
         for source, target in _load_combo_edges("word_combos.txt"):
             if source in self.words and target in self.words and _can_follow(source, target):
@@ -276,18 +292,18 @@ class Games(commands.Cog):
                 if candidate not in used and candidate != word]
 
     def _bot_moves(self, last: str, used: set[str], restarting: bool) -> list[str]:
-        candidates = self.words if restarting else {
-            candidate
-            for first in _initial_variants(last[-1])
-            for candidate in self.words_by_first.get(first, [])
-        }
+        if restarting:
+            candidates = self.bot_words
+        else:
+            candidates = {
+                candidate
+                for first in _initial_variants(last[-1])
+                for candidate in self.bot_words_by_first.get(first, ())
+            }
         # The game rejects dictionary-level one-shot words as input, so the bot
         # must not choose them either. A move can still become a winning trap
         # when all of its dictionary continuations have already been used.
-        return [candidate for candidate in candidates
-                if candidate not in used and len(candidate) >= 2
-                and any(self.words_by_first.get(first)
-                        for first in _initial_variants(candidate[-1]))]
+        return [candidate for candidate in candidates if candidate not in used]
 
     def _choose_bot_word(self, last: str, used: set[str], restarting: bool) -> str | None:
         node_budget = 2_500
@@ -322,8 +338,7 @@ class Games(commands.Cog):
         def ordered_moves(position: str, unavailable: set[str], reset: bool, width: int) -> list[str]:
             moves = self._bot_moves(position, unavailable, reset)
             def follower_count(word: str) -> int:
-                return sum(len(self.words_by_first.get(first, ()))
-                           for first in _initial_variants(word[-1]))
+                return self.bot_follower_counts.get(word, 0)
 
             def rank(word: str) -> tuple[int, int, int, str]:
                 count = follower_count(word)
@@ -368,8 +383,7 @@ class Games(commands.Cog):
             return len(self._available_followers(word, used | {word}))
 
         def root_rank(word: str) -> tuple[int, int, int, str]:
-            count = sum(len(self.words_by_first.get(first, ()))
-                        for first in _initial_variants(word[-1]))
+            count = self.bot_follower_counts.get(word, 0)
             reach = combo_reach(word, used | {word})
             return (0 if count == 0 else 1, -reach, count, word)
 
