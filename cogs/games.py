@@ -605,9 +605,13 @@ class Games(commands.Cog):
             game["status"] = "이미 사용한 단어예요. 다른 단어를 입력해 주세요."
             await self._refresh_word_embed(game)
             return
-        dictionary_continuations = [candidate for first in _initial_variants(word[-1])
-                                    for candidate in self.words_by_first.get(first, [])
-                                    if candidate != word]
+        # A word that links back to itself is still playable; it is only unavailable
+        # as a continuation after use, so keep it in the dictionary-level check.
+        dictionary_continuations = [
+            candidate
+            for first in _initial_variants(word[-1])
+            for candidate in self.words_by_first.get(first, [])
+        ]
         continuations = [candidate for candidate in dictionary_continuations if candidate not in used]
         if not dictionary_continuations:
             game["status"] = f"'{word}'은 한방단어에요"
