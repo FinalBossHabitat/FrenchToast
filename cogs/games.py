@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
 import random
 import time
 from pathlib import Path
@@ -161,29 +162,9 @@ class Games(commands.Cog):
             if len(word) >= 2:
                 self.words_by_first.setdefault(word[0], []).append(word)
         self.combo_next: dict[str, list[str]] = {}
-        self.combo_starters_by_first: dict[str, list[str]] = {}
-        self.combo_starters: list[str] = []
-        seen_combo_edges: set[tuple[str, str]] = set()
-        seen_combo_starters: set[str] = set()
         for source, target in _load_combo_edges("word_combos.txt"):
-            edge = (source, target)
-            if (edge in seen_combo_edges or source not in self.words or target not in self.words
-                    or not _can_follow(source, target)):
-                continue
-            # Never cache a move that strands its next player with a one-shot word.
-            has_followup = any(
-                candidate != target
-                for first in _initial_variants(target[-1])
-                for candidate in self.words_by_first.get(first, [])
-            )
-            if not has_followup:
-                continue
-            seen_combo_edges.add(edge)
-            self.combo_next.setdefault(source, []).append(target)
-            if source not in seen_combo_starters:
-                seen_combo_starters.add(source)
-                self.combo_starters.append(source)
-                self.combo_starters_by_first.setdefault(source[0], []).append(source)
+            if source in self.words and target in self.words and _can_follow(source, target):
+                self.combo_next.setdefault(source, []).append(target)
         self.sentences = _load_lines("korean_sentences.txt")
         self.word_games: dict[int, dict[str, object]] = {}
         self.typing_games: dict[int, dict[str, object]] = {}
@@ -294,6 +275,118 @@ class Games(commands.Cog):
                 for candidate in self.words_by_first.get(first, [])
                 if candidate not in used and candidate != word]
 
+    def _bot_moves(self, last: str, used: set[str], restarting: bool) -> list[str]:
+        candidates = self.words if restarting else {
+            candidate
+            for first in _initial_variants(last[-1])
+            for candidate in self.words_by_first.get(first, [])
+        }
+        # One-shot words are illegal, but a word whose remaining replies were
+        # already used is a legal winning move: it eliminates the next player.
+        return [candidate for candidate in candidates
+                if candidate not in used and len(candidate) >= 2
+                and any(candidate != next_word
+                        for first in _initial_variants(candidate[-1])
+                        for next_word in self.words_by_first.get(first, []))]
+
+    def _choose_bot_word(self, last: str, used: set[str], restarting: bool) -> str | None:
+        node_budget = 1_500
+        root_width = 24
+        branch_width = 8
+        max_depth = 4
+        mate = 10_000
+        nodes = 0
+        cache: dict[tuple[str, frozenset[str], int], int] = {}
+
+        def ordered_moves(position: str, unavailable: set[str], reset: bool, width: int) -> list[str]:
+            moves = self._bot_moves(position, unavailable, reset)
+            preferred = set(self.combo_next.get(position, ()))
+            available_by_first = {first: len(words) for first, words in self.words_by_first.items()}
+            for word in unavailable:
+                if word in self.words:
+                    available_by_first[word[0]] -= 1
+
+            def follower_count(word: str) -> int:
+                firsts = _initial_variants(word[-1])
+                count = sum(available_by_first.get(first, 0) for first in firsts)
+                if word not in unavailable and word[0] in firsts:
+                    count -= 1
+                return count
+
+            def rank(word: str) -> tuple[int, int, int, str]:
+                count = follower_count(word)
+                # A zero-follower move wins immediately; combo moves only break
+                # ties in move ordering and never override the search result.
+                return (0 if count == 0 else 1, 0 if word in preferred else 1, count, word)
+
+            return heapq.nsmallest(width, moves, key=rank)
+
+        def search(position: str, unavailable: set[str], depth: int, alpha: int, beta: int) -> int:
+            nonlocal nodes
+            nodes += 1
+            if nodes >= node_budget:
+                return 0
+            key = (position, frozenset(unavailable), depth)
+            if key in cache:
+                return cache[key]
+            moves = ordered_moves(position, unavailable, False, branch_width)
+            if not moves:
+                return -mate
+            if depth <= 0:
+                # At the horizon, favor positions with fewer legal replies.
+                value = max(-100, -min(100, len(moves)))
+                return value
+            best = -mate
+            for move in moves:
+                next_used = unavailable | {move}
+                if not self._available_followers(move, next_used):
+                    value = mate - (max_depth - depth)
+                else:
+                    value = -search(move, next_used, depth - 1, -beta, -alpha)
+                best = max(best, value)
+                alpha = max(alpha, value)
+                if alpha >= beta or nodes >= node_budget:
+                    break
+            cache[key] = best
+            return best
+
+        moves = self._bot_moves(last, used, restarting)
+        if not moves:
+            return None
+        preferred = set(self.combo_next.get(last, ()))
+        available_by_first = {first: len(words) for first, words in self.words_by_first.items()}
+        for word in used:
+            if word in self.words:
+                available_by_first[word[0]] -= 1
+
+        def root_follower_count(word: str) -> int:
+            firsts = _initial_variants(word[-1])
+            count = sum(available_by_first.get(first, 0) for first in firsts)
+            if word not in used and word[0] in firsts:
+                count -= 1
+            return count
+
+        def root_rank(word: str) -> tuple[int, int, int, str]:
+            count = root_follower_count(word)
+            return (0 if count == 0 else 1, 0 if word in preferred else 1, count, word)
+
+        moves = heapq.nsmallest(root_width, moves, key=root_rank)
+        best_move = moves[0]
+        best_value = -mate - 1
+        alpha = -mate - 1
+        for move in moves:
+            next_used = used | {move}
+            if root_follower_count(move) == 0:
+                value = mate
+            else:
+                value = -search(move, next_used, max_depth - 1, -mate, -alpha)
+            if value > best_value:
+                best_value, best_move = value, move
+            alpha = max(alpha, value)
+            if nodes >= node_budget:
+                break
+        return best_move
+
     async def _advance_word_turn(
         self, channel: discord.abc.Messageable, channel_id: int,
         game: dict[str, object], turn_token: int,
@@ -342,7 +435,9 @@ class Games(commands.Cog):
             game["winner"] = players[0]
             game["turn"] = 0
             if eliminated_this_turn:
-                game["status"] = self._elimination_status(game, eliminated_this_turn, str(game["last"]))
+                game["status"] = self._elimination_status(
+                    game, eliminated_this_turn, str(game["last"]), finished=True,
+                )
             await self._refresh_word_embed(game)
             return False
 
@@ -375,7 +470,7 @@ class Games(commands.Cog):
             self.word_games.pop(channel_id, None)
             game["winner"] = players[0] if players else None
             game["turn"] = 0
-            game["status"] = self._elimination_status(game, [loser], str(game["last"]))
+            game["status"] = self._elimination_status(game, [loser], str(game["last"]), finished=True)
             await self._refresh_word_embed(game)
             return
         # Reward every player still in the game when someone is eliminated.
@@ -394,16 +489,20 @@ class Games(commands.Cog):
         game.pop("status", None)
         await self._advance_word_turn(channel, channel_id, game, turn_token + 1)
 
-    def _elimination_status(self, game: dict[str, object], eliminated: list[int], word: str) -> str:
+    def _elimination_status(
+        self, game: dict[str, object], eliminated: list[int], word: str, *, finished: bool = False,
+    ) -> str:
         used = game["used"]
         options = [candidate for first in _initial_variants(word[-1])
                    for candidate in self.words_by_first.get(first, [])
                    if candidate != word and candidate not in used]
         options.sort()
-        names = ", ".join(options[:12]) if options else "이어갈 수 있는 단어 없음"
+        names = ", ".join(options[:12]) if options else "없음"
         mention = " ".join(f"<@{user_id}> 탈락!" for user_id in eliminated)
-        stamp = int(time.time())
-        return f"{mention} · 이어갈 단어: {names} · 남은 시간: <t:{stamp}:R>"
+        status = f"{mention} · 이어갈 단어: {names}"
+        if not finished:
+            status += f" · 남은 시간: <t:{int(time.time())}:R>"
+        return status
 
     @commands.command(name="타자", aliases=["타자연습"])
     async def start_typing(self, ctx: commands.Context) -> None:
@@ -551,62 +650,11 @@ class Games(commands.Cog):
         )
         used = game["used"]
         restarting = bool(game.get("restart_chain"))
-        candidates = [
-            candidate for candidate in (self.words if restarting else [
-                item for first in _initial_variants(previous_word[-1])
-                for item in self.words_by_first.get(first, [])
-            ])
-            if candidate not in used
-            and any(next_word not in used and next_word != candidate
-                    for first in _initial_variants(candidate[-1])
-                    for next_word in self.words_by_first.get(first, []))
-        ]
-        if not candidates:
+        reply = self._choose_bot_word(previous_word, used, restarting)
+        if reply is None:
             game["status"] = "이어갈 단어가 없어 봇이 탈락했어요. 새 단어로 이어갑니다."
             await self._advance_word_turn(channel, channel_id, game, turn_token + 1)
             return
-        # Prefer a prepared reply to the exact word, then start a combo from
-        # the matching initial-syllable bucket. The route file is indexed once
-        # when the cog loads, so a turn never scans every combo line.
-        candidate_set = set(candidates)
-        prepared_move = next(
-            (word for word in self.combo_next.get(previous_word, ()) if word in candidate_set),
-            None,
-        )
-        if prepared_move is None:
-            if restarting:
-                openings = self.combo_starters
-            else:
-                openings = [
-                    word
-                    for first in _initial_variants(previous_word[-1])
-                    for word in self.combo_starters_by_first.get(first, ())
-                ]
-            prepared_move = next(
-                (word for word in openings if word not in used and word in candidate_set),
-                None,
-            )
-        if prepared_move:
-            reply = prepared_move
-        else:
-            reply = None
-        if reply is None:
-            # Sample a modest candidate pool and score only a modest reply sample;
-            # this keeps the combo play responsive with the full dictionary loaded.
-            shortlist = random.sample(candidates, min(48, len(candidates)))
-
-            def combo_score(candidate: str) -> tuple[int, int, float]:
-                replies = self._available_followers(candidate, used | {candidate})
-                if not replies:
-                    return (0, 0, random.random())
-                sampled_replies = random.sample(replies, min(8, len(replies)))
-                worst_escape = max(len(self._available_followers(opponent_word, used | {candidate, opponent_word}))
-                                   for opponent_word in sampled_replies)
-                # Prefer moves whose sampled opponent replies leave few bot escapes,
-                # while retaining a legal follow-up for the bot itself.
-                return (worst_escape, len(replies), random.random())
-
-            reply = min(shortlist, key=combo_score)
         used.add(reply)
         game["words"].append(reply)
         game["last"] = reply
