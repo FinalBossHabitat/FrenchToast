@@ -13,7 +13,6 @@ from discord.ext import commands
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 ZERO_WIDTH_SPACE = "\u200b"
 
-
 def _initial_variants(syllable: str) -> set[str]:
     """Return syllables connected by the Korean initial-sound rule (두음법칙)."""
     if not syllable or not (0xAC00 <= ord(syllable) <= 0xD7A3):
@@ -51,6 +50,21 @@ def _load_lines(filename: str) -> list[str]:
         return [line.strip() for line in (DATA_DIR / filename).read_text(encoding="utf-8").splitlines() if line.strip()]
     except OSError:
         return []
+
+
+def _load_combo_edges(filename: str) -> list[tuple[str, str]]:
+    edges: list[tuple[str, str]] = []
+    try:
+        lines = (DATA_DIR / filename).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return edges
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#") or ">" not in line:
+            continue
+        source, target = (part.strip() for part in line.split(">", 1))
+        if source and target:
+            edges.append((source, target))
+    return edges
 
 
 def _phoneme_count(text: str) -> int:
@@ -146,6 +160,30 @@ class Games(commands.Cog):
         for word in self.words:
             if len(word) >= 2:
                 self.words_by_first.setdefault(word[0], []).append(word)
+        self.combo_next: dict[str, list[str]] = {}
+        self.combo_starters_by_first: dict[str, list[str]] = {}
+        self.combo_starters: list[str] = []
+        seen_combo_edges: set[tuple[str, str]] = set()
+        seen_combo_starters: set[str] = set()
+        for source, target in _load_combo_edges("word_combos.txt"):
+            edge = (source, target)
+            if (edge in seen_combo_edges or source not in self.words or target not in self.words
+                    or not _can_follow(source, target)):
+                continue
+            # Never cache a move that strands its next player with a one-shot word.
+            has_followup = any(
+                candidate != target
+                for first in _initial_variants(target[-1])
+                for candidate in self.words_by_first.get(first, [])
+            )
+            if not has_followup:
+                continue
+            seen_combo_edges.add(edge)
+            self.combo_next.setdefault(source, []).append(target)
+            if source not in seen_combo_starters:
+                seen_combo_starters.add(source)
+                self.combo_starters.append(source)
+                self.combo_starters_by_first.setdefault(source[0], []).append(source)
         self.sentences = _load_lines("korean_sentences.txt")
         self.word_games: dict[int, dict[str, object]] = {}
         self.typing_games: dict[int, dict[str, object]] = {}
@@ -238,6 +276,62 @@ class Games(commands.Cog):
         if message:
             await message.edit(embed=self._word_embed(game))
 
+    def _available_followers(self, word: str, used: set[str]) -> list[str]:
+        return [candidate for first in _initial_variants(word[-1])
+                for candidate in self.words_by_first.get(first, [])
+                if candidate not in used and candidate != word]
+
+    async def _advance_word_turn(
+        self, channel: discord.abc.Messageable, channel_id: int,
+        game: dict[str, object], turn_token: int,
+    ) -> bool:
+        """Advance to a player with a legal move, eliminating players who have none."""
+        players = game["players"]
+        if not players:
+            self.word_games.pop(channel_id, None)
+            game["turn"] = 0
+            await self._refresh_word_embed(game)
+            return False
+
+        game["turn"] %= len(players)
+        while len(players) > 1:
+            current = players[game["turn"]]
+            if game.get("restart_chain"):
+                has_move = any(
+                    candidate not in game["used"] and len(candidate) >= 2
+                    and self._available_followers(candidate, game["used"] | {candidate})
+                    for candidate in self.words
+                )
+            else:
+                has_move = bool(self._available_followers(str(game["last"]), game["used"]))
+            if has_move:
+                break
+            players.pop(game["turn"])
+            game.setdefault("eliminated", set()).add(current)
+            game["words"].append("\n")
+            game["restart_chain"] = True
+            for player in players:
+                game["remaining"][player] = min(30.0, float(game["remaining"][player]) + 5.0)
+            game["turn"] %= len(players)
+
+        if len(players) == 1:
+            self.word_games.pop(channel_id, None)
+            game["winner"] = players[0]
+            game["turn"] = 0
+            await self._refresh_word_embed(game)
+            return False
+
+        current = players[game["turn"]]
+        remaining = float(game["remaining"][current])
+        game["turn_started"] = time.monotonic()
+        game["turn_deadline"] = time.time() + remaining
+        game["turn_token"] = turn_token
+        asyncio.create_task(self._expire_turn(channel, channel_id, game, turn_token, remaining))
+        await self._refresh_word_embed(game)
+        if current == game.get("bot_player"):
+            asyncio.create_task(self._play_bot_turn(channel, channel_id, game, turn_token, str(game["last"])))
+        return True
+
     async def _expire_turn(
         self,
         channel: discord.abc.Messageable,
@@ -265,17 +359,8 @@ class Games(commands.Cog):
         game["restart_chain"] = True
         game["words"].append("\n")
         game["turn"] %= len(players)
-        game["turn_started"] = time.monotonic()
-        current = players[game["turn"]]
-        remaining = int(game["remaining"][current])
-        game["turn_deadline"] = time.time() + remaining
-        game["turn_token"] = turn_token + 1
-        await self._refresh_word_embed(game)
-        asyncio.create_task(self._expire_turn(channel, channel_id, game, turn_token + 1, remaining))
-        if current == game.get("bot_player"):
-            asyncio.create_task(self._play_bot_turn(
-                channel, channel_id, game, turn_token + 1, str(game["last"]),
-            ))
+        game["status"] = "제한 시간 초과로 탈락했어요. 새 단어로 이어갑니다."
+        await self._advance_word_turn(channel, channel_id, game, turn_token + 1)
 
     @commands.command(name="타자", aliases=["타자연습"])
     async def start_typing(self, ctx: commands.Context) -> None:
@@ -395,26 +480,17 @@ class Games(commands.Cog):
         game["last"] = word
         game.pop("restart_chain", None)
         if not continuations:
-            self.word_games.pop(message.channel.id, None)
-            game["winner"] = current_id
-            game["turn"] = 0
-            game["status"] = "이어갈 수 있는 단어를 모두 사용했어요."
-            await self._refresh_word_embed(game)
+            # The next player has no legal continuation and is eliminated.
+            game["turn"] = (game["turn"] + 1) % len(players)
+            game["status"] = "이어갈 단어가 없어 다음 차례가 탈락했어요. 새 단어로 이어갑니다."
+            await self._advance_word_turn(
+                message.channel, message.channel.id, game, int(game.get("turn_token", 0)) + 1,
+            )
             return
         game["turn"] = (game["turn"] + 1) % len(players)
-        game["turn_started"] = time.monotonic()
-        next_player = players[game["turn"]]
-        game["turn_deadline"] = time.time() + float(game["remaining"][next_player])
-        game["turn_token"] = int(game.get("turn_token", 0)) + 1
-        asyncio.create_task(self._expire_turn(
-            message.channel, message.channel.id, game,
-            int(game["turn_token"]), float(game["remaining"][next_player]),
-        ))
-
-        if players[game["turn"]] == game["bot_player"]:
-            bot_turn_token = int(game["turn_token"])
-            asyncio.create_task(self._play_bot_turn(message.channel, message.channel.id, game, bot_turn_token, word))
-        await self._refresh_word_embed(game)
+        await self._advance_word_turn(
+            message.channel, message.channel.id, game, int(game.get("turn_token", 0)) + 1,
+        )
 
     async def _play_bot_turn(
         self, channel: discord.abc.Messageable, channel_id: int,
@@ -443,60 +519,57 @@ class Games(commands.Cog):
                     for next_word in self.words_by_first.get(first, []))
         ]
         if not candidates:
-            self.word_games.pop(channel_id, None)
-            game["winner"] = next(player for player in players if player != bot_id)
-            game["turn"] = 0
-            game["status"] = "이어갈 수 있는 단어를 모두 사용했어요."
-            await self._refresh_word_embed(game)
+            game["status"] = "이어갈 단어가 없어 봇이 탈락했어요. 새 단어로 이어갑니다."
+            await self._advance_word_turn(channel, channel_id, game, turn_token + 1)
             return
-        # Preserve combo play without searching the entire reply tree. Build
-        # the currently available first-syllable buckets once, then score a
-        # bounded shortlist of candidates against a sample of opponent replies.
-        available_by_first = {
-            first: [word for word in bucket if word not in used]
-            for first, bucket in self.words_by_first.items()
-        }
-
-        def available_replies(word: str) -> list[str]:
-            return [item for first in _initial_variants(word[-1])
-                    for item in available_by_first.get(first, [])]
-
-        def escape_count(word: str, excluded: set[str]) -> int:
-            # Words are stored in exactly one first-syllable bucket, so these
-            # counts can be combined without scanning each bucket again.
-            return sum(len(available_by_first.get(first, [])) for first in _initial_variants(word[-1])
-                       ) - sum(1 for item in excluded if item[0] in _initial_variants(word[-1]))
-
-        shortlist = random.sample(candidates, min(128, len(candidates)))
-
-        def combo_score(candidate: str) -> tuple[int, int, float]:
-            replies = available_replies(candidate)
-            # Candidate itself is now used, so it cannot be an opponent reply.
-            replies = [item for item in replies if item != candidate]
-            if not replies:
-                return (0, 0, random.random())
-            sampled_replies = random.sample(replies, min(24, len(replies)))
-            worst_escape = min(
-                escape_count(opponent_word, {candidate, opponent_word})
-                for opponent_word in sampled_replies
+        # Prefer a prepared reply to the exact word, then start a combo from
+        # the matching initial-syllable bucket. The route file is indexed once
+        # when the cog loads, so a turn never scans every combo line.
+        candidate_set = set(candidates)
+        prepared_move = next(
+            (word for word in self.combo_next.get(previous_word, ()) if word in candidate_set),
+            None,
+        )
+        if prepared_move is None:
+            if restarting:
+                openings = self.combo_starters
+            else:
+                openings = [
+                    word
+                    for first in _initial_variants(previous_word[-1])
+                    for word in self.combo_starters_by_first.get(first, ())
+                ]
+            prepared_move = next(
+                (word for word in openings if word not in used and word in candidate_set),
+                None,
             )
-            # Prefer moves that leave the opponent fewer replies, while
-            # avoiding sampled replies that leave the bot without an escape.
-            return (-worst_escape, len(replies), random.random())
+        if prepared_move:
+            reply = prepared_move
+        else:
+            reply = None
+        if reply is None:
+            # Sample a modest candidate pool and score only a modest reply sample;
+            # this keeps the combo play responsive with the full dictionary loaded.
+            shortlist = random.sample(candidates, min(48, len(candidates)))
 
-        reply = min(shortlist, key=combo_score)
+            def combo_score(candidate: str) -> tuple[int, int, float]:
+                replies = self._available_followers(candidate, used | {candidate})
+                if not replies:
+                    return (0, 0, random.random())
+                sampled_replies = random.sample(replies, min(8, len(replies)))
+                worst_escape = max(len(self._available_followers(opponent_word, used | {candidate, opponent_word}))
+                                   for opponent_word in sampled_replies)
+                # Prefer moves whose sampled opponent replies leave few bot escapes,
+                # while retaining a legal follow-up for the bot itself.
+                return (worst_escape, len(replies), random.random())
+
+            reply = min(shortlist, key=combo_score)
         used.add(reply)
         game["words"].append(reply)
         game["last"] = reply
         game.pop("restart_chain", None)
         game["turn"] = (game["turn"] + 1) % len(players)
-        game["turn_started"] = time.monotonic()
-        next_player = players[game["turn"]]
-        game["turn_deadline"] = time.time() + float(game["remaining"][next_player])
-        game["turn_token"] = turn_token + 1
-        asyncio.create_task(self._expire_turn(channel, channel_id, game, turn_token + 1,
-                                              float(game["remaining"][next_player])))
-        await self._refresh_word_embed(game)
+        await self._advance_word_turn(channel, channel_id, game, turn_token + 1)
 
 
 async def setup(bot: commands.Bot) -> None:
