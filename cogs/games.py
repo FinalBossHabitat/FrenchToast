@@ -250,7 +250,7 @@ class Games(commands.Cog):
             lines.append(" → ".join(line_words))
         chain = "\n".join(lines)
         if len(words) > 70:
-            chain = "… → " + chain
+            chain = "…\n" + chain
         status = str(game.get("status", ""))
         description = "\n".join(rows)
         if status:
@@ -290,34 +290,45 @@ class Games(commands.Cog):
                         for first in _initial_variants(candidate[-1]))]
 
     def _choose_bot_word(self, last: str, used: set[str], restarting: bool) -> str | None:
-        node_budget = 1_500
+        node_budget = 2_500
         root_width = 24
         branch_width = 8
-        max_depth = 4
+        search_depths = (2, 4, 6, 8)
         mate = 10_000
         nodes = 0
         cache: dict[tuple[str, frozenset[str], int], int] = {}
 
+        def combo_reach(position: str, unavailable: set[str], limit: int = 24) -> int:
+            """Count the longest usable registered combo continuation, without cycles."""
+            best = 0
+            stack = [(position, frozenset(unavailable), 0)]
+            while stack:
+                current, seen, depth = stack.pop()
+                if depth >= limit:
+                    best = max(best, depth)
+                    continue
+                advanced = False
+                for target in self.combo_next.get(current, ()):
+                    if target in seen or target not in self.words or not _can_follow(current, target):
+                        continue
+                    if not any(self.words_by_first.get(first) for first in _initial_variants(target[-1])):
+                        continue
+                    advanced = True
+                    stack.append((target, seen | {target}, depth + 1))
+                if not advanced:
+                    best = max(best, depth)
+            return best
+
         def ordered_moves(position: str, unavailable: set[str], reset: bool, width: int) -> list[str]:
             moves = self._bot_moves(position, unavailable, reset)
-            preferred = set(self.combo_next.get(position, ()))
-            available_by_first = {first: len(words) for first, words in self.words_by_first.items()}
-            for word in unavailable:
-                if word in self.words:
-                    available_by_first[word[0]] -= 1
-
             def follower_count(word: str) -> int:
-                firsts = _initial_variants(word[-1])
-                count = sum(available_by_first.get(first, 0) for first in firsts)
-                if word not in unavailable and word[0] in firsts:
-                    count -= 1
-                return count
+                return sum(len(self.words_by_first.get(first, ()))
+                           for first in _initial_variants(word[-1]))
 
             def rank(word: str) -> tuple[int, int, int, str]:
                 count = follower_count(word)
-                # A zero-follower move wins immediately; combo moves only break
-                # ties in move ordering and never override the search result.
-                return (0 if count == 0 else 1, 0 if word in preferred else 1, count, word)
+                reach = combo_reach(word, unavailable | {word})
+                return (0 if count == 0 else 1, -reach, count, word)
 
             return heapq.nsmallest(width, moves, key=rank)
 
@@ -340,7 +351,7 @@ class Games(commands.Cog):
             for move in moves:
                 next_used = unavailable | {move}
                 if not self._available_followers(move, next_used):
-                    value = mate - (max_depth - depth)
+                    value = mate - depth
                 else:
                     value = -search(move, next_used, depth - 1, -beta, -alpha)
                 best = max(best, value)
@@ -353,37 +364,39 @@ class Games(commands.Cog):
         moves = self._bot_moves(last, used, restarting)
         if not moves:
             return None
-        preferred = set(self.combo_next.get(last, ()))
-        available_by_first = {first: len(words) for first, words in self.words_by_first.items()}
-        for word in used:
-            if word in self.words:
-                available_by_first[word[0]] -= 1
-
         def root_follower_count(word: str) -> int:
-            firsts = _initial_variants(word[-1])
-            count = sum(available_by_first.get(first, 0) for first in firsts)
-            if word not in used and word[0] in firsts:
-                count -= 1
-            return count
+            return len(self._available_followers(word, used | {word}))
 
         def root_rank(word: str) -> tuple[int, int, int, str]:
-            count = root_follower_count(word)
-            return (0 if count == 0 else 1, 0 if word in preferred else 1, count, word)
+            count = sum(len(self.words_by_first.get(first, ()))
+                        for first in _initial_variants(word[-1]))
+            reach = combo_reach(word, used | {word})
+            return (0 if count == 0 else 1, -reach, count, word)
 
         moves = heapq.nsmallest(root_width, moves, key=root_rank)
         best_move = moves[0]
-        best_value = -mate - 1
-        alpha = -mate - 1
-        for move in moves:
-            next_used = used | {move}
-            if root_follower_count(move) == 0:
-                value = mate
+        for target_depth in search_depths:
+            depth_best_move = best_move
+            depth_best_value = -mate - 1
+            alpha = -mate - 1
+            complete = True
+            for move in moves:
+                if nodes >= node_budget:
+                    complete = False
+                    break
+                next_used = used | {move}
+                if root_follower_count(move) == 0:
+                    value = mate
+                else:
+                    # Curated combo reach orders moves; deeper passes can follow
+                    # those lines while completed shallow results remain usable.
+                    value = -search(move, next_used, target_depth - 1, -mate, -alpha)
+                if value > depth_best_value:
+                    depth_best_value, depth_best_move = value, move
+                alpha = max(alpha, value)
+            if complete:
+                best_move = depth_best_move
             else:
-                value = -search(move, next_used, max_depth - 1, -mate, -alpha)
-            if value > best_value:
-                best_value, best_move = value, move
-            alpha = max(alpha, value)
-            if nodes >= node_budget:
                 break
         return best_move
 
@@ -496,10 +509,9 @@ class Games(commands.Cog):
         options = [candidate for first in _initial_variants(word[-1])
                    for candidate in self.words_by_first.get(first, [])
                    if candidate != word and candidate not in used]
-        options.sort()
-        names = ", ".join(options[:12]) if options else "없음"
+        next_word = random.choice(options) if options else "없음"
         mention = " ".join(f"<@{user_id}> 탈락!" for user_id in eliminated)
-        status = f"{mention} · 이어갈 단어: {names}"
+        status = f"{mention} · 이어갈 단어: {next_word}"
         if not finished:
             status += f" · 남은 시간: <t:{int(time.time())}:R>"
         return status
@@ -654,7 +666,15 @@ class Games(commands.Cog):
         )
         used = game["used"]
         restarting = bool(game.get("restart_chain"))
-        reply = self._choose_bot_word(previous_word, used, restarting)
+        # Dictionary search can be CPU-heavy; keep the Discord event loop free.
+        used_snapshot = set(used)
+        reply = await asyncio.to_thread(
+            self._choose_bot_word, previous_word, used_snapshot, restarting,
+        )
+        if (self.word_games.get(channel_id) is not game
+                or int(game.get("turn_token", 0)) != turn_token
+                or players[game["turn"]] != game["bot_player"]):
+            return
         if reply is None:
             game["status"] = "이어갈 단어가 없어 봇이 탈락했어요. 새 단어로 이어갑니다."
             await self._advance_word_turn(channel, channel_id, game, turn_token + 1)
