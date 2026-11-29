@@ -281,13 +281,10 @@ class Games(commands.Cog):
             for first in _initial_variants(last[-1])
             for candidate in self.words_by_first.get(first, [])
         }
-        # One-shot words are illegal, but a word whose remaining replies were
-        # already used is a legal winning move: it eliminates the next player.
+        # A word with no available continuation is legal and wins immediately
+        # by eliminating the next player. Keep it in the search candidates.
         return [candidate for candidate in candidates
-                if candidate not in used and len(candidate) >= 2
-                and any(candidate != next_word
-                        for first in _initial_variants(candidate[-1])
-                        for next_word in self.words_by_first.get(first, []))]
+                if candidate not in used and len(candidate) >= 2]
 
     def _choose_bot_word(self, last: str, used: set[str], restarting: bool) -> str | None:
         node_budget = 1_500
