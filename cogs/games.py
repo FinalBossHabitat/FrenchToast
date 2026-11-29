@@ -391,7 +391,7 @@ class Games(commands.Cog):
 
         if players[game["turn"]] == game["bot_player"]:
             bot_turn_token = int(game["turn_token"])
-            await asyncio.sleep(random.uniform(0.1, 2.0))
+            await asyncio.sleep(random.uniform(2.0, 4.0))
             if (self.word_games.get(message.channel.id) is not game
                     or int(game.get("turn_token", 0)) != bot_turn_token
                     or players[game["turn"]] != game["bot_player"]):
