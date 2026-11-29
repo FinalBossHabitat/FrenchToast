@@ -407,6 +407,7 @@ class Games(commands.Cog):
         """Advance to a player with a legal move, eliminating players who have none."""
         players = game["players"]
         eliminated_this_turn: list[int] = []
+        restart_word: str | None = None
         if not players:
             self.word_games.pop(channel_id, None)
             game["turn"] = 0
@@ -429,6 +430,7 @@ class Games(commands.Cog):
                     game["words"].append(starter)
                     game["last"] = starter
                     game.pop("restart_chain", None)
+                    restart_word = starter
             else:
                 has_move = bool(self._available_followers(str(game["last"]), game["used"]))
             if has_move:
@@ -444,11 +446,16 @@ class Games(commands.Cog):
 
         if eliminated_this_turn and len(players) > 1:
             game["status"] = self._elimination_status(game, eliminated_this_turn)
+            if restart_word:
+                game["status"] += f" · 봇이 새 시작 단어를 골랐어요: **{restart_word}**"
             await self._refresh_word_embed(game)
             await asyncio.sleep(3)
             if self.word_games.get(channel_id) is not game:
                 return False
             game.pop("status", None)
+
+        if restart_word and not eliminated_this_turn:
+            game["status"] = f"봇이 새 시작 단어를 골랐어요: **{restart_word}**"
 
         if len(players) == 1:
             self.word_games.pop(channel_id, None)
