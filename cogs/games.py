@@ -185,6 +185,35 @@ class Games(commands.Cog):
         for source, target in _load_combo_edges("word_combos.txt"):
             if source in self.words and target in self.words and _can_follow(source, target):
                 self.combo_next.setdefault(source, []).append(target)
+        # Combo priority is an ordering hint, so calculate a cheap static
+        # reachability score once instead of walking combo paths at every node.
+        combo_words = set(self.combo_next)
+        combo_words.update(target for targets in self.combo_next.values() for target in targets)
+        self.combo_reach_scores: dict[str, int] = {}
+        for source in combo_words:
+            reached: set[str] = set()
+            pending = list(self.combo_next.get(source, ()))
+            while pending:
+                target = pending.pop()
+                if target in reached or self.bot_follower_counts.get(target, 0) == 0:
+                    continue
+                reached.add(target)
+                pending.extend(self.combo_next.get(target, ()))
+            self.combo_reach_scores[source] = len(reached)
+
+        self.bot_rank_keys: dict[str, tuple[int, int, int, str]] = {}
+        for word in self.bot_words:
+            count = self.bot_follower_counts.get(word, 0)
+            self.bot_rank_keys[word] = (
+                0 if count == 0 else 1,
+                -self.combo_reach_scores.get(word, 0),
+                count,
+                word,
+            )
+        self.bot_words_ranked = sorted(self.bot_words, key=self.bot_rank_keys.__getitem__)
+        self.bot_words_by_first_ranked: dict[str, list[str]] = {}
+        for word in self.bot_words_ranked:
+            self.bot_words_by_first_ranked.setdefault(word[0], []).append(word)
         self.sentences = _load_lines("korean_sentences.txt")
         self.word_games: dict[int, dict[str, object]] = {}
         self.typing_games: dict[int, dict[str, object]] = {}
@@ -326,6 +355,32 @@ class Games(commands.Cog):
         # when all of its dictionary continuations have already been used.
         return [candidate for candidate in candidates if candidate not in used]
 
+    def _ranked_bot_moves(
+        self, last: str, used: set[str], restarting: bool, limit: int,
+    ) -> tuple[list[str], int]:
+        """Take the best available moves from pre-ranked dictionary buckets."""
+        if restarting:
+            buckets = [self.bot_words_ranked]
+        else:
+            buckets = [
+                self.bot_words_by_first_ranked[first]
+                for first in _initial_variants(last[-1])
+                if first in self.bot_words_by_first_ranked
+            ]
+        if not buckets:
+            return [], 0
+
+        candidates = heapq.merge(*buckets, key=self.bot_rank_keys.__getitem__)
+        moves: list[str] = []
+        inspected = 0
+        for candidate in candidates:
+            inspected += 1
+            if candidate not in used:
+                moves.append(candidate)
+                if len(moves) >= limit:
+                    break
+        return moves, inspected
+
     def _choose_bot_word(self, last: str, used: set[str], restarting: bool) -> str | None:
         search_started = time.perf_counter()
         node_budget = 1_000
@@ -338,72 +393,18 @@ class Games(commands.Cog):
         search_cache_hits = 0
         move_generation_calls = 0
         generated_candidates = 0
-        move_generation_seconds = 0.0
-        ranking_seconds = 0.0
-        combo_calls = 0
-        combo_cache_hits = 0
-        combo_seconds = 0.0
-        combo_max_seconds = 0.0
+        candidate_selection_seconds = 0.0
         depth_stats: list[str] = []
-
-        combo_reach_cache: dict[tuple[str, frozenset[str]], int] = {}
-
-        def combo_reach(position: str, unavailable: set[str], limit: int = 24) -> int:
-            """Count the longest usable registered combo continuation, without cycles."""
-            nonlocal combo_calls, combo_cache_hits, combo_seconds, combo_max_seconds
-            combo_started = time.perf_counter()
-            combo_calls += 1
-            key = (position, frozenset(unavailable))
-            if key in combo_reach_cache:
-                combo_cache_hits += 1
-                elapsed = time.perf_counter() - combo_started
-                combo_seconds += elapsed
-                combo_max_seconds = max(combo_max_seconds, elapsed)
-                return combo_reach_cache[key]
-            best = 0
-            stack = [(position, frozenset(unavailable), 0)]
-            while stack:
-                current, seen, depth = stack.pop()
-                if depth >= limit:
-                    best = max(best, depth)
-                    continue
-                advanced = False
-                for target in self.combo_next.get(current, ()):
-                    if target in seen or target not in self.words or not _can_follow(current, target):
-                        continue
-                    if self.bot_follower_counts.get(target, 0) == 0:
-                        continue
-                    advanced = True
-                    stack.append((target, seen | {target}, depth + 1))
-                if not advanced:
-                    best = max(best, depth)
-            combo_reach_cache[key] = best
-            elapsed = time.perf_counter() - combo_started
-            combo_seconds += elapsed
-            combo_max_seconds = max(combo_max_seconds, elapsed)
-            return best
 
         def ordered_moves(position: str, unavailable: set[str], reset: bool, width: int) -> list[str]:
             nonlocal move_generation_calls, generated_candidates
-            nonlocal move_generation_seconds, ranking_seconds
+            nonlocal candidate_selection_seconds
             generation_started = time.perf_counter()
-            moves = self._bot_moves(position, unavailable, reset)
+            moves, inspected = self._ranked_bot_moves(position, unavailable, reset, width)
             move_generation_calls += 1
-            generated_candidates += len(moves)
-            move_generation_seconds += time.perf_counter() - generation_started
-
-            def follower_count(word: str) -> int:
-                return self.bot_follower_counts.get(word, 0)
-
-            def rank(word: str) -> tuple[int, int, int, str]:
-                count = follower_count(word)
-                reach = combo_reach(word, unavailable | {word}) if self.combo_next.get(word) else 0
-                return (0 if count == 0 else 1, -reach, count, word)
-
-            ranking_started = time.perf_counter()
-            ordered = heapq.nsmallest(width, moves, key=rank)
-            ranking_seconds += time.perf_counter() - ranking_started
-            return ordered
+            generated_candidates += inspected
+            candidate_selection_seconds += time.perf_counter() - generation_started
+            return moves
 
         def search(position: str, unavailable: set[str], depth: int, alpha: int, beta: int) -> int:
             nonlocal nodes, search_cache_hits
@@ -435,29 +436,19 @@ class Games(commands.Cog):
             cache[key] = best
             return best
 
-        moves = self._bot_moves(last, used, restarting)
+        root_selection_started = time.perf_counter()
+        moves, inspected = self._ranked_bot_moves(last, used, restarting, root_width)
+        candidate_selection_seconds += time.perf_counter() - root_selection_started
         move_generation_calls += 1
-        generated_candidates += len(moves)
+        generated_candidates += inspected
         if not moves:
             log.info(
                 "word_bot_search_stats previous=%s restarting=%s elapsed=%.3f nodes=%d/%d cache_hits=%d "
-                "generated_candidates=%d move_generation_calls=%d move_generation=%.3f ranking=%.3f "
-                "combo_calls=%d combo_cache_hits=%d combo_time=%.3f combo_max=%.3f depths=none result=none",
+                "candidates_inspected=%d move_generation_calls=%d selection=%.3f combo_scoring=precomputed depths=none result=none",
                 last, restarting, time.perf_counter() - search_started, nodes, node_budget,
-                search_cache_hits, generated_candidates, move_generation_calls,
-                move_generation_seconds, ranking_seconds, combo_calls, combo_cache_hits,
-                combo_seconds, combo_max_seconds,
+                search_cache_hits, generated_candidates, move_generation_calls, candidate_selection_seconds,
             )
             return None
-
-        def root_rank(word: str) -> tuple[int, int, int, str]:
-            count = self.bot_follower_counts.get(word, 0)
-            reach = combo_reach(word, used | {word}) if self.combo_next.get(word) else 0
-            return (0 if count == 0 else 1, -reach, count, word)
-
-        ranking_started = time.perf_counter()
-        moves = heapq.nsmallest(root_width, moves, key=root_rank)
-        ranking_seconds += time.perf_counter() - ranking_started
         best_move = moves[0]
         for target_depth in search_depths:
             depth_started = time.perf_counter()
@@ -495,13 +486,12 @@ class Games(commands.Cog):
 
         log.info(
             "word_bot_search_stats previous=%s restarting=%s elapsed=%.3f nodes=%d/%d budget_hit=%s "
-            "search_cache_hits=%d generated_candidates=%d move_generation_calls=%d move_generation=%.3f "
-            "ranking=%.3f combo_calls=%d combo_cache_hits=%d combo_time=%.3f combo_max=%.3f "
+            "search_cache_hits=%d candidates_inspected=%d move_generation_calls=%d selection=%.3f "
+            "combo_scoring=precomputed "
             "depths=%s result=%s",
             last, restarting, time.perf_counter() - search_started, nodes, node_budget,
             nodes >= node_budget, search_cache_hits, generated_candidates, move_generation_calls,
-            move_generation_seconds, ranking_seconds, combo_calls, combo_cache_hits,
-            combo_seconds, combo_max_seconds, ",".join(depth_stats), best_move,
+            candidate_selection_seconds, ",".join(depth_stats), best_move,
         )
         return best_move
 
@@ -801,9 +791,7 @@ class Games(commands.Cog):
             time.monotonic() - float(game["turn_started"]),
             float(game["remaining"][bot_id]),
         )
-        game["remaining"][bot_id] = max(
-            0.0, float(game["remaining"][bot_id]) - (time.monotonic() - float(game["turn_started"])),
-        )
+        remaining_at_start = float(game["remaining"][bot_id])
         used = game["used"]
         restarting = bool(game.get("restart_chain"))
         # Dictionary search can be CPU-heavy; keep the Discord event loop free.
@@ -811,16 +799,22 @@ class Games(commands.Cog):
         reply = await asyncio.to_thread(
             self._choose_bot_word, previous_word, used_snapshot, restarting,
         )
-        log.info(
-            "word_bot_search_done channel=%s token=%s reply=%s scheduled_elapsed=%.3f turn_elapsed=%.3f remaining_after=%.3f",
-            channel_id, turn_token, reply, time.monotonic() - scheduled_at,
-            time.monotonic() - float(game["turn_started"]),
-            float(game["remaining"][bot_id]),
-        )
         if (self.word_games.get(channel_id) is not game
                 or int(game.get("turn_token", 0)) != turn_token
                 or players[game["turn"]] != game["bot_player"]):
+            log.info(
+                "word_bot_search_done channel=%s token=%s reply=%s scheduled_elapsed=%.3f turn_elapsed=%.3f accepted=False",
+                channel_id, turn_token, reply, time.monotonic() - scheduled_at,
+                time.monotonic() - float(game["turn_started"]),
+            )
             return
+        turn_elapsed = time.monotonic() - float(game["turn_started"])
+        game["remaining"][bot_id] = max(0.0, remaining_at_start - turn_elapsed)
+        log.info(
+            "word_bot_search_done channel=%s token=%s reply=%s scheduled_elapsed=%.3f turn_elapsed=%.3f remaining_after=%.3f accepted=True",
+            channel_id, turn_token, reply, time.monotonic() - scheduled_at,
+            turn_elapsed, float(game["remaining"][bot_id]),
+        )
         if reply is None:
             game["status"] = "이어갈 단어가 없어 봇이 탈락했어요. 새 단어로 이어갑니다."
             await self._advance_word_turn(channel, channel_id, game, turn_token + 1)
