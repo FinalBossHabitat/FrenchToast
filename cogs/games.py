@@ -14,6 +14,7 @@ from discord.ext import commands
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 ZERO_WIDTH_SPACE = "\u200b"
+WORD_GAME_TIMEOUT = 3 * 60
 log = logging.getLogger("frenchtoast.games")
 
 def _initial_variants(syllable: str) -> set[str]:
@@ -261,6 +262,23 @@ class Games(commands.Cog):
         game["turn_deadline"] = time.time() + 30
         await self._refresh_word_embed(game)
         asyncio.create_task(self._expire_turn(channel, view.channel_id, game, 0, 30))
+        asyncio.create_task(self._expire_word_game(channel, view.channel_id, game))
+
+    async def _expire_word_game(
+        self, channel: discord.abc.Messageable, channel_id: int,
+        game: dict[str, object],
+    ) -> None:
+        """Release the channel and close the game three minutes after it starts."""
+        await asyncio.sleep(WORD_GAME_TIMEOUT)
+        if self.word_games.get(channel_id) is not game:
+            return
+        self.word_games.pop(channel_id, None)
+        game["status"] = "게임 시간이 3분 지나 끝말잇기를 종료했어요. 새 게임을 시작할 수 있어요."
+        log.info("word_game_finished channel=%s reason=game_timeout", channel_id)
+        try:
+            await self._refresh_word_embed(game)
+        except discord.HTTPException:
+            log.info("word_game_timeout_message_update_failed channel=%s", channel_id)
 
     def _word_embed(self, game: dict[str, object]) -> discord.Embed:
         players = game["players"]
