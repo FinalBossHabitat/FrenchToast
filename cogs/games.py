@@ -327,20 +327,38 @@ class Games(commands.Cog):
         return [candidate for candidate in candidates if candidate not in used]
 
     def _choose_bot_word(self, last: str, used: set[str], restarting: bool) -> str | None:
-        node_budget = 2_500
+        search_started = time.perf_counter()
+        node_budget = 1_000
         root_width = 24
         branch_width = 8
         search_depths = (2, 4, 6, 8)
         mate = 10_000
         nodes = 0
         cache: dict[tuple[str, frozenset[str], int], int] = {}
+        search_cache_hits = 0
+        move_generation_calls = 0
+        generated_candidates = 0
+        move_generation_seconds = 0.0
+        ranking_seconds = 0.0
+        combo_calls = 0
+        combo_cache_hits = 0
+        combo_seconds = 0.0
+        combo_max_seconds = 0.0
+        depth_stats: list[str] = []
 
         combo_reach_cache: dict[tuple[str, frozenset[str]], int] = {}
 
         def combo_reach(position: str, unavailable: set[str], limit: int = 24) -> int:
             """Count the longest usable registered combo continuation, without cycles."""
+            nonlocal combo_calls, combo_cache_hits, combo_seconds, combo_max_seconds
+            combo_started = time.perf_counter()
+            combo_calls += 1
             key = (position, frozenset(unavailable))
             if key in combo_reach_cache:
+                combo_cache_hits += 1
+                elapsed = time.perf_counter() - combo_started
+                combo_seconds += elapsed
+                combo_max_seconds = max(combo_max_seconds, elapsed)
                 return combo_reach_cache[key]
             best = 0
             stack = [(position, frozenset(unavailable), 0)]
@@ -360,10 +378,20 @@ class Games(commands.Cog):
                 if not advanced:
                     best = max(best, depth)
             combo_reach_cache[key] = best
+            elapsed = time.perf_counter() - combo_started
+            combo_seconds += elapsed
+            combo_max_seconds = max(combo_max_seconds, elapsed)
             return best
 
         def ordered_moves(position: str, unavailable: set[str], reset: bool, width: int) -> list[str]:
+            nonlocal move_generation_calls, generated_candidates
+            nonlocal move_generation_seconds, ranking_seconds
+            generation_started = time.perf_counter()
             moves = self._bot_moves(position, unavailable, reset)
+            move_generation_calls += 1
+            generated_candidates += len(moves)
+            move_generation_seconds += time.perf_counter() - generation_started
+
             def follower_count(word: str) -> int:
                 return self.bot_follower_counts.get(word, 0)
 
@@ -372,15 +400,19 @@ class Games(commands.Cog):
                 reach = combo_reach(word, unavailable | {word}) if self.combo_next.get(word) else 0
                 return (0 if count == 0 else 1, -reach, count, word)
 
-            return heapq.nsmallest(width, moves, key=rank)
+            ranking_started = time.perf_counter()
+            ordered = heapq.nsmallest(width, moves, key=rank)
+            ranking_seconds += time.perf_counter() - ranking_started
+            return ordered
 
         def search(position: str, unavailable: set[str], depth: int, alpha: int, beta: int) -> int:
-            nonlocal nodes
+            nonlocal nodes, search_cache_hits
             nodes += 1
             if nodes >= node_budget:
                 return 0
             key = (position, frozenset(unavailable), depth)
             if key in cache:
+                search_cache_hits += 1
                 return cache[key]
             moves = ordered_moves(position, unavailable, False, branch_width)
             if not moves:
@@ -404,16 +436,32 @@ class Games(commands.Cog):
             return best
 
         moves = self._bot_moves(last, used, restarting)
+        move_generation_calls += 1
+        generated_candidates += len(moves)
         if not moves:
+            log.info(
+                "word_bot_search_stats previous=%s restarting=%s elapsed=%.3f nodes=%d/%d cache_hits=%d "
+                "generated_candidates=%d move_generation_calls=%d move_generation=%.3f ranking=%.3f "
+                "combo_calls=%d combo_cache_hits=%d combo_time=%.3f combo_max=%.3f depths=none result=none",
+                last, restarting, time.perf_counter() - search_started, nodes, node_budget,
+                search_cache_hits, generated_candidates, move_generation_calls,
+                move_generation_seconds, ranking_seconds, combo_calls, combo_cache_hits,
+                combo_seconds, combo_max_seconds,
+            )
             return None
+
         def root_rank(word: str) -> tuple[int, int, int, str]:
             count = self.bot_follower_counts.get(word, 0)
             reach = combo_reach(word, used | {word}) if self.combo_next.get(word) else 0
             return (0 if count == 0 else 1, -reach, count, word)
 
+        ranking_started = time.perf_counter()
         moves = heapq.nsmallest(root_width, moves, key=root_rank)
+        ranking_seconds += time.perf_counter() - ranking_started
         best_move = moves[0]
         for target_depth in search_depths:
+            depth_started = time.perf_counter()
+            depth_nodes_before = nodes
             depth_best_move = best_move
             depth_best_value = -mate - 1
             alpha = -mate - 1
@@ -434,8 +482,27 @@ class Games(commands.Cog):
                 alpha = max(alpha, value)
             if complete:
                 best_move = depth_best_move
+                depth_stats.append(f"{target_depth}:ok:{nodes - depth_nodes_before}")
             else:
+                depth_stats.append(f"{target_depth}:budget:{nodes - depth_nodes_before}")
+            log.debug(
+                "word_bot_search_depth previous=%s depth=%d nodes=%d elapsed=%.3f complete=%s",
+                last, target_depth, nodes - depth_nodes_before,
+                time.perf_counter() - depth_started, complete,
+            )
+            if not complete:
                 break
+
+        log.info(
+            "word_bot_search_stats previous=%s restarting=%s elapsed=%.3f nodes=%d/%d budget_hit=%s "
+            "search_cache_hits=%d generated_candidates=%d move_generation_calls=%d move_generation=%.3f "
+            "ranking=%.3f combo_calls=%d combo_cache_hits=%d combo_time=%.3f combo_max=%.3f "
+            "depths=%s result=%s",
+            last, restarting, time.perf_counter() - search_started, nodes, node_budget,
+            nodes >= node_budget, search_cache_hits, generated_candidates, move_generation_calls,
+            move_generation_seconds, ranking_seconds, combo_calls, combo_cache_hits,
+            combo_seconds, combo_max_seconds, ",".join(depth_stats), best_move,
+        )
         return best_move
 
     async def _advance_word_turn(
