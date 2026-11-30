@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import heapq
+import logging
 import random
 import time
 from pathlib import Path
@@ -13,6 +14,7 @@ from discord.ext import commands
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 ZERO_WIDTH_SPACE = "\u200b"
+log = logging.getLogger("frenchtoast.games")
 
 def _initial_variants(syllable: str) -> set[str]:
     """Return syllables connected by the Korean initial-sound rule (두음법칙)."""
@@ -504,8 +506,20 @@ class Games(commands.Cog):
         game["turn_started"] = time.monotonic()
         game["turn_deadline"] = time.time() + remaining
         game["turn_token"] = turn_token
+        log.info(
+            "word_turn_start channel=%s token=%s player=%s remaining=%.3f deadline=%s bot=%s",
+            channel_id, turn_token, current, remaining, int(game["turn_deadline"]),
+            current == game.get("bot_player"),
+        )
         asyncio.create_task(self._expire_turn(channel, channel_id, game, turn_token, remaining))
+        refresh_started = time.monotonic()
         await self._refresh_word_embed(game)
+        log.info(
+            "word_turn_embed_refreshed channel=%s token=%s elapsed=%.3f turn_elapsed=%.3f remaining=%.3f",
+            channel_id, turn_token, time.monotonic() - refresh_started,
+            time.monotonic() - float(game["turn_started"]),
+            float(game["remaining"].get(current, 0.0)),
+        )
         if current == game.get("bot_player"):
             asyncio.create_task(self._play_bot_turn(channel, channel_id, game, turn_token, str(game["last"])))
         return True
@@ -552,8 +566,18 @@ class Games(commands.Cog):
     ) -> str:
         mention = " ".join(f"<@{user_id}> 탈락!" for user_id in eliminated)
         status = mention
+        last = str(game.get("last", ""))
+        if last:
+            used = game.get("used", set())
+            available = self._available_followers(last, used)
+            if available:
+                shown = available[:1]
+                word_list = ", ".join(f"**{word}**" for word in shown)
+                if len(available) > len(shown):
+                    word_list += f" 외 {len(available) - len(shown)}개"
+                status += f"\n이어갈 수 있는 단어: {word_list}"
         if not finished:
-            status += f" · 남은 시간: <t:{int(time.time())}:R>"
+            status += f"\n남은 시간: <t:{int(time.time())}:R>"
         return status
 
     @commands.command(name="타자", aliases=["타자연습"])
@@ -696,6 +720,7 @@ class Games(commands.Cog):
     ) -> None:
         # Keep a short, consistent pause for readability while avoiding the
         # old 0.6–1.2s random delay becoming the dominant part of a turn.
+        scheduled_at = time.monotonic()
         await asyncio.sleep(random.uniform(0.2, 0.45))
         players = game["players"]
         if (self.word_games.get(channel_id) is not game
@@ -703,6 +728,12 @@ class Games(commands.Cog):
                 or players[game["turn"]] != game["bot_player"]):
             return
         bot_id = int(game["bot_player"])
+        log.info(
+            "word_bot_search_start channel=%s token=%s bot=%s turn_elapsed=%.3f remaining_before=%.3f",
+            channel_id, turn_token, bot_id,
+            time.monotonic() - float(game["turn_started"]),
+            float(game["remaining"][bot_id]),
+        )
         game["remaining"][bot_id] = max(
             0.0, float(game["remaining"][bot_id]) - (time.monotonic() - float(game["turn_started"])),
         )
@@ -712,6 +743,12 @@ class Games(commands.Cog):
         used_snapshot = set(used)
         reply = await asyncio.to_thread(
             self._choose_bot_word, previous_word, used_snapshot, restarting,
+        )
+        log.info(
+            "word_bot_search_done channel=%s token=%s reply=%s scheduled_elapsed=%.3f turn_elapsed=%.3f remaining_after=%.3f",
+            channel_id, turn_token, reply, time.monotonic() - scheduled_at,
+            time.monotonic() - float(game["turn_started"]),
+            float(game["remaining"][bot_id]),
         )
         if (self.word_games.get(channel_id) is not game
                 or int(game.get("turn_token", 0)) != turn_token
@@ -724,6 +761,10 @@ class Games(commands.Cog):
         used.add(reply)
         game["words"].append(reply)
         game["last"] = reply
+        log.info(
+            "word_bot_word_selected channel=%s token=%s word=%s remaining=%.3f",
+            channel_id, turn_token, reply, float(game["remaining"][bot_id]),
+        )
         game.pop("restart_chain", None)
         game["turn"] = (game["turn"] + 1) % len(players)
         await self._advance_word_turn(channel, channel_id, game, turn_token + 1)
