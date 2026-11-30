@@ -61,6 +61,8 @@ https://uptimerobot.com (무료) 에서 HTTP(s) 모니터를 만들고 `https://
 
 ## 로컬 실행
 
+로그는 콘솔에 출력되며 Render 대시보드의 서비스 로그에서 확인할 수 있습니다. 기본 레벨은 `INFO`이고, 상세 진단이 필요하면 환경변수 `LOG_LEVEL=DEBUG`로 설정하세요. Render 무료 서비스의 로컬 파일은 재시작·재배포 후 보존되지 않으므로 로그 파일은 생성하지 않습니다.
+
 ```bash
 python -m venv .venv
 ```

@@ -248,6 +248,10 @@ class Games(commands.Cog):
             "status": f"시작 시간: <t:{int(time.time())}:R> · 주제어를 확인하고 바로 시작해 주세요.",
         }
         self.word_games[view.channel_id] = game
+        log.info(
+            "word_game_started channel=%s players=%d bot=%s",
+            view.channel_id, len(players), bot_player is not None,
+        )
         view.stop()
         if view.message:
             await view.message.edit(content="끝말잇기를 시작했어요!", view=None)
@@ -442,10 +446,10 @@ class Games(commands.Cog):
         move_generation_calls += 1
         generated_candidates += inspected
         if not moves:
-            log.info(
-                "word_bot_search_stats previous=%s restarting=%s elapsed=%.3f nodes=%d/%d cache_hits=%d "
-                "candidates_inspected=%d move_generation_calls=%d selection=%.3f combo_scoring=precomputed depths=none result=none",
-                last, restarting, time.perf_counter() - search_started, nodes, node_budget,
+            log.debug(
+                "word_bot_search_stats elapsed=%.3f nodes=%d/%d cache_hits=%d "
+                "candidates_inspected=%d move_generation_calls=%d selection=%.3f depths=none result=none",
+                time.perf_counter() - search_started, nodes, node_budget,
                 search_cache_hits, generated_candidates, move_generation_calls, candidate_selection_seconds,
             )
             return None
@@ -484,14 +488,15 @@ class Games(commands.Cog):
             if not complete:
                 break
 
-        log.info(
-            "word_bot_search_stats previous=%s restarting=%s elapsed=%.3f nodes=%d/%d budget_hit=%s "
+        search_elapsed = time.perf_counter() - search_started
+        stats_log = log.warning if nodes >= node_budget or search_elapsed >= 2.0 else log.debug
+        stats_log(
+            "word_bot_search_stats elapsed=%.3f nodes=%d/%d budget_hit=%s "
             "search_cache_hits=%d candidates_inspected=%d move_generation_calls=%d selection=%.3f "
-            "combo_scoring=precomputed "
-            "depths=%s result=%s",
-            last, restarting, time.perf_counter() - search_started, nodes, node_budget,
+            "depths=%s",
+            search_elapsed, nodes, node_budget,
             nodes >= node_budget, search_cache_hits, generated_candidates, move_generation_calls,
-            candidate_selection_seconds, ",".join(depth_stats), best_move,
+            candidate_selection_seconds, ",".join(depth_stats),
         )
         return best_move
 
@@ -535,6 +540,10 @@ class Games(commands.Cog):
             game["turn"] %= len(players)
 
         if eliminated_this_turn and len(players) > 1:
+            log.info(
+                "word_players_eliminated channel=%s count=%d reason=no_legal_moves",
+                channel_id, len(eliminated_this_turn),
+            )
             game["status"] = self._elimination_status(game, eliminated_this_turn)
             if restart_word:
                 game["status"] += f" · 봇이 새 시작 단어를 골랐어요: **{restart_word}**"
@@ -551,6 +560,10 @@ class Games(commands.Cog):
             self.word_games.pop(channel_id, None)
             game["winner"] = players[0]
             game["turn"] = 0
+            log.info(
+                "word_game_finished channel=%s reason=no_legal_moves players_remaining=1",
+                channel_id,
+            )
             if eliminated_this_turn:
                 game["status"] = self._elimination_status(
                     game, eliminated_this_turn, finished=True,
@@ -563,20 +576,20 @@ class Games(commands.Cog):
         game["turn_started"] = time.monotonic()
         game["turn_deadline"] = time.time() + remaining
         game["turn_token"] = turn_token
-        log.info(
-            "word_turn_start channel=%s token=%s player=%s remaining=%.3f deadline=%s bot=%s",
-            channel_id, turn_token, current, remaining, int(game["turn_deadline"]),
+        log.debug(
+            "word_turn_start channel=%s token=%s remaining=%.3f bot=%s",
+            channel_id, turn_token, remaining,
             current == game.get("bot_player"),
         )
         asyncio.create_task(self._expire_turn(channel, channel_id, game, turn_token, remaining))
         refresh_started = time.monotonic()
         await self._refresh_word_embed(game)
-        log.info(
-            "word_turn_embed_refreshed channel=%s token=%s elapsed=%.3f turn_elapsed=%.3f remaining=%.3f",
-            channel_id, turn_token, time.monotonic() - refresh_started,
-            time.monotonic() - float(game["turn_started"]),
-            float(game["remaining"].get(current, 0.0)),
-        )
+        refresh_elapsed = time.monotonic() - refresh_started
+        if refresh_elapsed >= 2.0:
+            log.warning(
+                "word_turn_embed_slow channel=%s token=%s elapsed=%.3f",
+                channel_id, turn_token, refresh_elapsed,
+            )
         if current == game.get("bot_player"):
             asyncio.create_task(self._play_bot_turn(channel, channel_id, game, turn_token, str(game["last"])))
         return True
@@ -595,11 +608,16 @@ class Games(commands.Cog):
         players = game["players"]
         loser = players.pop(game["turn"])
         game.setdefault("eliminated", set()).add(loser)
+        log.info("word_player_eliminated channel=%s reason=timeout", channel_id)
         if len(players) <= 1:
             self.word_games.pop(channel_id, None)
             game["winner"] = players[0] if players else None
             game["turn"] = 0
             game["status"] = self._elimination_status(game, [loser], finished=True)
+            log.info(
+                "word_game_finished channel=%s reason=timeout players_remaining=%d",
+                channel_id, len(players),
+            )
             await self._refresh_word_embed(game)
             return
         # Reward every player still in the game when someone is eliminated.
@@ -785,9 +803,9 @@ class Games(commands.Cog):
                 or players[game["turn"]] != game["bot_player"]):
             return
         bot_id = int(game["bot_player"])
-        log.info(
-            "word_bot_search_start channel=%s token=%s bot=%s turn_elapsed=%.3f remaining_before=%.3f",
-            channel_id, turn_token, bot_id,
+        log.debug(
+            "word_bot_search_start channel=%s token=%s turn_elapsed=%.3f remaining_before=%.3f",
+            channel_id, turn_token,
             time.monotonic() - float(game["turn_started"]),
             float(game["remaining"][bot_id]),
         )
@@ -802,17 +820,17 @@ class Games(commands.Cog):
         if (self.word_games.get(channel_id) is not game
                 or int(game.get("turn_token", 0)) != turn_token
                 or players[game["turn"]] != game["bot_player"]):
-            log.info(
-                "word_bot_search_done channel=%s token=%s reply=%s scheduled_elapsed=%.3f turn_elapsed=%.3f accepted=False",
-                channel_id, turn_token, reply, time.monotonic() - scheduled_at,
+            log.debug(
+                "word_bot_search_discarded channel=%s token=%s scheduled_elapsed=%.3f turn_elapsed=%.3f",
+                channel_id, turn_token, time.monotonic() - scheduled_at,
                 time.monotonic() - float(game["turn_started"]),
             )
             return
         turn_elapsed = time.monotonic() - float(game["turn_started"])
         game["remaining"][bot_id] = max(0.0, remaining_at_start - turn_elapsed)
-        log.info(
-            "word_bot_search_done channel=%s token=%s reply=%s scheduled_elapsed=%.3f turn_elapsed=%.3f remaining_after=%.3f accepted=True",
-            channel_id, turn_token, reply, time.monotonic() - scheduled_at,
+        log.debug(
+            "word_bot_search_done channel=%s token=%s scheduled_elapsed=%.3f turn_elapsed=%.3f remaining_after=%.3f",
+            channel_id, turn_token, time.monotonic() - scheduled_at,
             turn_elapsed, float(game["remaining"][bot_id]),
         )
         if reply is None:
@@ -822,10 +840,6 @@ class Games(commands.Cog):
         used.add(reply)
         game["words"].append(reply)
         game["last"] = reply
-        log.info(
-            "word_bot_word_selected channel=%s token=%s word=%s remaining=%.3f",
-            channel_id, turn_token, reply, float(game["remaining"][bot_id]),
-        )
         game.pop("restart_chain", None)
         game["turn"] = (game["turn"] + 1) % len(players)
         await self._advance_word_turn(channel, channel_id, game, turn_token + 1)

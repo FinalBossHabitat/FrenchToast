@@ -16,9 +16,12 @@ from utils.storage import create_storage
 load_dotenv()
 
 logging.basicConfig(
-    level=logging.INFO,
+    level=os.getenv("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+# Keep routine HTTP/gateway traffic out of the application's operational logs.
+logging.getLogger("discord").setLevel(logging.WARNING)
+logging.getLogger("aiohttp.access").setLevel(logging.WARNING)
 log = logging.getLogger("frenchtoast")
 
 PREFIX = "ㅍ"
@@ -75,10 +78,18 @@ class FrenchToast(commands.Bot):
         elif isinstance(error, commands.CommandOnCooldown):
             msg = f"⏳ 잠시 후 다시 시도해 주세요. ({error.retry_after:.1f}초)"
         elif type(error).__module__.startswith("pymongo"):
-            log.error("DB 오류: %s", error)
+            # Driver exception messages can contain connection details. Keep the
+            # type for diagnosis without writing the raw message or traceback.
+            log.error("DB 오류 (exception_type=%s)", type(error).__name__)
             msg = "⚠️ 설정 저장소(MongoDB)에 연결하지 못했어요. 봇 관리자는 `MONGODB_URI` 를 확인해 주세요."
         else:
-            log.exception("명령어 오류: %s", ctx.message.content, exc_info=error)
+            log.error(
+                "명령어 오류 command=%s guild=%s channel=%s",
+                ctx.command.qualified_name if ctx.command else "unknown",
+                ctx.guild.id if ctx.guild else "dm",
+                ctx.channel.id,
+                exc_info=(type(error), error, error.__traceback__),
+            )
             msg = "⚠️ 처리 중 오류가 발생했어요."
         try:
             await ctx.reply(msg, mention_author=False)
