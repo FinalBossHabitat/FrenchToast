@@ -235,6 +235,16 @@ class Music(commands.Cog):
                     raise RuntimeError(player.playback_error)
             except asyncio.CancelledError:
                 raise
+            except yt_dlp.utils.DownloadError as exc:
+                log.warning("SoundCloud 직접 재생 실패 guild=%s: %s", player.guild_id, exc)
+                try:
+                    await player.text_channel.send(
+                        f"⚠️ **{track.title}**의 SoundCloud 정보를 가져오지 못했어요. "
+                        "client ID가 거부됐거나 SoundCloud가 서버 요청을 차단했을 수 있어요. "
+                        "운영자는 SOUNDCLOUD_CLIENT_ID를 최신 값으로 확인해 주세요."
+                    )
+                except discord.HTTPException:
+                    pass
             except Exception:
                 log.exception("SoundCloud 직접 재생 실패 guild=%s", player.guild_id)
                 try:
