@@ -6,6 +6,50 @@ import discord
 from discord.ext import commands
 
 
+class HelpView(discord.ui.View):
+    def __init__(self, pages: list[discord.Embed], owner_id: int) -> None:
+        super().__init__(timeout=180)
+        self.pages = pages
+        self.owner_id = owner_id
+        self.page = 0
+        self.help_message: discord.Message | None = None
+        self._sync_buttons()
+
+    def _sync_buttons(self) -> None:
+        self.previous.disabled = self.page == 0
+        self.next.disabled = self.page == len(self.pages) - 1
+        self.page_count.label = f"{self.page + 1}/{len(self.pages)}"
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await interaction.response.send_message("이 도움말을 요청한 사람만 페이지를 넘길 수 있어요.", ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        if self.help_message:
+            try:
+                await self.help_message.edit(view=None)
+            except discord.HTTPException:
+                pass
+
+    @discord.ui.button(label="<", style=discord.ButtonStyle.secondary)
+    async def previous(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.page -= 1
+        self._sync_buttons()
+        await interaction.response.edit_message(embed=self.pages[self.page], view=self)
+
+    @discord.ui.button(label="1/4", style=discord.ButtonStyle.secondary, disabled=True)
+    async def page_count(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        pass
+
+    @discord.ui.button(label=">", style=discord.ButtonStyle.secondary)
+    async def next(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self.page += 1
+        self._sync_buttons()
+        await interaction.response.edit_message(embed=self.pages[self.page], view=self)
+
+
 class General(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -13,66 +57,42 @@ class General(commands.Cog):
     @commands.command(name="도움", aliases=["help"])
     async def help(self, ctx: commands.Context):
         p = self.bot.command_prefix
+        pages = [
+            self._help_page(p, "🍞 기본 명령어", [
+                ("🔎 기본", f"`{p}핑` — 응답 시간 확인\n`{p}도움` — 이 도움말 보기"),
+                ("🎞️ 움짤", f"`{p}움짤 [캡션]`\n이미지·URL·커스텀 이모지를 첨부하거나 이미지에 답장하세요."),
+                ("⌨️ 한/영 변환", f"`{p}안드로어 dkssud` → 안녕 · `{p}역안드로어 안녕` → dkssud\n짧은 명령: `{p}안`, `{p}역안` · 답장으로도 변환할 수 있어요."),
+            ]),
+            self._help_page(p, "🎮 게임 명령어", [
+                ("끝말잇기", f"`{p}끝말잇기` — 버튼으로 참가자를 모아 끝말잇기를 시작해요."),
+                ("타자 연습", f"`{p}타자` — 문장 타자 연습\n`{p}타자취소` — 진행 중인 연습 취소"),
+            ]),
+            self._help_page(p, "🛡️ 서버 관리 명령어", [
+                ("👋 입장·퇴장 · 서버 관리 권한", f"설정: `{p}입장설정 #채널 [메시지]` · `{p}퇴장설정 #채널 [메시지]`\n끄기: `{p}입장끄기` · `{p}퇴장끄기`\n테스트·확인: `{p}입장테스트` · `{p}퇴장테스트` · `{p}설정확인`\n변수: `{{user}}` `{{name}}` `{{username}}` `{{server}}` `{{count}}`"),
+                ("📝 메시지 로그 · 서버 관리 권한", f"`{p}로그설정 #채널` · `{p}로그끄기`\n메시지 작성·수정·삭제를 기록해요."),
+                ("🎭 역할 메뉴 · 역할 관리 권한", f"`{p}역할메뉴 [단일|다중] @역할... [제목]`\n드롭다운으로 역할을 고르는 메시지를 만들어요."),
+            ]),
+            self._help_page(p, "⏱️ 타임아웃", [
+                ("멤버 타임아웃 권한 필요", f"설정: `{p}타임아웃 @유저 <시간> [사유]` (별칭 `{p}탐아`)\n해제: `{p}타임아웃해제 @유저` (별칭 `{p}탐아해제`)"),
+                ("시간 입력 예시", "`30초`, `10분`, `2시간`, `1시간30분` (최대 28일)"),
+                ("시각 입력 예시", "`15:30까지`, `오후 3시까지` (한국시간, 종료 후 자동 해제)"),
+            ]),
+        ]
+        view = HelpView(pages, ctx.author.id)
+        message = await ctx.reply(embed=pages[0], view=view, mention_author=False)
+        view.help_message = message
+
+    def _help_page(self, prefix: str, title: str, fields: list[tuple[str, str]]) -> discord.Embed:
         embed = discord.Embed(
-            title="🍞 FrenchToast 명령어",
-            description=f"명령어 앞에 `{p}`를 붙여 사용하세요.",
+            title=f"🍞 FrenchToast · {title}",
+            description=f"명령어 앞에 `{prefix}`를 붙여 사용하세요.",
             color=self.bot.embed_color,
         )
-        embed.add_field(
-            name="🎞️ 움짤",
-            value=f"`{p}움짤 [캡션]`\n이미지·URL·커스텀 이모지를 첨부하거나 이미지에 답장하세요.",
-            inline=False,
-        )
-        embed.add_field(
-            name="👋 입장·퇴장 · 서버 관리 권한",
-            value=(
-                f"설정: `{p}입장설정 #채널 [메시지]` · `{p}퇴장설정 #채널 [메시지]`\n"
-                f"끄기: `{p}입장끄기` · `{p}퇴장끄기`\n"
-                f"테스트·확인: `{p}입장테스트` · `{p}퇴장테스트` · `{p}설정확인`\n"
-                "메시지 변수: `{user}` `{name}` `{username}` `{server}` `{count}`"
-            ),
-            inline=False,
-        )
-        embed.add_field(
-            name="⏱️ 타임아웃 · 멤버 타임아웃 권한",
-            value=(
-                f"설정: `{p}타임아웃 @유저 <시간> [사유]` (별칭 `{p}탐아`)\n"
-                f"해제: `{p}타임아웃해제 @유저` (별칭 `{p}탐아해제`)\n"
-                "시간 예: `30초`, `10분`, `2시간`, `1시간30분` (최대 28일)\n"
-                "시각 예: `15:30까지`, `오후 3시까지` (한국시간, 종료 후 자동 해제)"
-            ),
-            inline=False,
-        )
-        embed.add_field(
-            name="📝 메시지 로그 · 서버 관리 권한",
-            value=f"`{p}로그설정 #채널` · `{p}로그끄기`\n메시지 작성·수정·삭제를 기록합니다.",
-            inline=False,
-        )
-        embed.add_field(
-            name="⌨️ 한/영 변환",
-            value=(
-                f"`{p}안드로어 dkssud` → 안녕 · `{p}역안드로어 안녕` → dkssud\n"
-                f"짧은 명령: `{p}안`, `{p}역안` · 답장하며 입력하면 해당 메시지를 변환합니다."
-            ),
-            inline=False,
-        )
-        embed.add_field(
-            name="🎭 역할 메뉴 · 역할 관리 권한",
-            value=f"`{p}역할메뉴 [단일|다중] @역할... [제목]`\n드롭다운으로 역할을 고르는 메시지를 만듭니다.",
-            inline=False,
-        )
-        embed.add_field(
-            name="🔎 기본 명령어",
-            value=(
-                f"`{p}끝말잇기` — 버튼으로 참가자를 모아 끝말잇기\n"
-                f"`{p}타자` — 문장 타자 연습 (`{p}타자취소`로 취소)\n"
-                f"`{p}핑` — 응답 시간 확인\n`{p}도움` — 이 도움말 보기"
-            ),
-            inline=False,
-        )
+        for name, value in fields:
+            embed.add_field(name=name, value=value, inline=False)
         if self.bot.user:
             embed.set_thumbnail(url=self.bot.user.display_avatar.url)
-        await ctx.reply(embed=embed, mention_author=False)
+        return embed
 
     @commands.command(name="핑", aliases=["ping"])
     async def ping(self, ctx: commands.Context):

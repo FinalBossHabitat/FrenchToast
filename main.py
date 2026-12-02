@@ -77,6 +77,26 @@ class FrenchToast(commands.Bot):
             msg = f"❌ 입력값이 올바르지 않아요: {error}"
         elif isinstance(error, commands.CommandOnCooldown):
             msg = f"⏳ 잠시 후 다시 시도해 주세요. ({error.retry_after:.1f}초)"
+        elif isinstance(error, discord.HTTPException):
+            # Keep the response body out of logs; rate-limit headers are enough
+            # to distinguish global, route, and shared resource limits.
+            headers = getattr(error.response, "headers", {})
+            log.error(
+                "Discord HTTP 오류 command=%s guild=%s channel=%s status=%s code=%s "
+                "retry_after=%s scope=%s global=%s limit=%s remaining=%s reset_after=%s",
+                ctx.command.qualified_name if ctx.command else "unknown",
+                ctx.guild.id if ctx.guild else "dm",
+                ctx.channel.id,
+                error.status,
+                error.code,
+                getattr(error, "retry_after", None),
+                headers.get("X-RateLimit-Scope"),
+                headers.get("X-RateLimit-Global"),
+                headers.get("X-RateLimit-Limit"),
+                headers.get("X-RateLimit-Remaining"),
+                headers.get("X-RateLimit-Reset-After"),
+            )
+            msg = "⚠️ Discord API 요청이 일시적으로 제한됐어요. 잠시 후 다시 시도해 주세요." if error.status == 429 else "⚠️ Discord API 요청 처리 중 오류가 발생했어요."
         elif type(error).__module__.startswith("pymongo"):
             # Driver exception messages can contain connection details. Keep the
             # type for diagnosis without writing the raw message or traceback.
