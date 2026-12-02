@@ -277,9 +277,6 @@ class Music(commands.Cog):
                 await player.done.wait()
                 if player.playback_error:
                     raise RuntimeError(player.playback_error)
-                ffmpeg_process = getattr(ffmpeg_source, "_process", None)
-                if ffmpeg_process is not None and ffmpeg_process.poll() not in (None, 0):
-                    raise RuntimeError(f"FFmpeg 종료 코드: {ffmpeg_process.returncode}")
             except asyncio.CancelledError:
                 raise
             except yt_dlp.utils.DownloadError as exc:
