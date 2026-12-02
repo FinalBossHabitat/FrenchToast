@@ -359,7 +359,7 @@ class Music(commands.Cog):
         embed.set_footer(text=f"대기 {len(player.queue)}곡 · 반복 {player.repeat}")
         await ctx.reply(embed=embed, mention_author=False)
 
-    @commands.command(name="퇴장", aliases=["leave", "stop"])
+    @commands.command(name="퇴장", aliases=["stop"])
     @commands.guild_only()
     async def leave(self, ctx: commands.Context):
         player = self.players.pop(ctx.guild.id, None)
