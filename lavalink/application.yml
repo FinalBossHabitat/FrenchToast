@@ -11,8 +11,7 @@ lavalink:
     frameBufferDurationMs: 5000
     playerUpdateInterval: 5
   plugins:
-    - dependency: dev.lavalink.youtube:youtube-plugin:2be8e542d3f6f178e048dca565892684c2e40177-SNAPSHOT
-      snapshot: true
+    - dependency: dev.lavalink.youtube:youtube-plugin:1.18.2
 
 plugins:
   youtube:
