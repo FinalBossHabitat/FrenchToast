@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
+import shlex
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -24,6 +26,11 @@ YDL_OPTIONS = {
     "default_search": "ytsearch",
     "skip_download": True,
     "source_address": "0.0.0.0",
+    # YouTube increasingly requires a signed-in session from hosted IPs.
+    # Configure this as a secret file path in the deployment environment.
+    "cookiefile": os.getenv("YOUTUBE_COOKIES_FILE") or None,
+    # Use the JavaScript challenge runtime installed by the deployment image.
+    "js_runtimes": {"node": {}},
 }
 MAX_QUEUE = 50
 SEARCH_RESULTS = 5
@@ -61,6 +68,19 @@ def _extract(query: str, *, search: bool = False, limit: int = 1):
         options["default_search"] = f"ytsearch{limit}"
     with yt_dlp.YoutubeDL(options) as ydl:
         return ydl.extract_info(query, download=False)
+
+
+def _requires_cookies(error: Exception) -> bool:
+    message = str(error).lower()
+    return "sign in to confirm" in message or "not a bot" in message
+
+
+def _youtube_error_hint(error: Exception) -> str:
+    if _requires_cookies(error):
+        if YDL_OPTIONS["cookiefile"]:
+            return " YouTube 인증 쿠키가 만료됐을 수 있어요. 운영자가 쿠키 파일을 갱신해야 합니다."
+        return " YouTube가 서버 요청을 봇으로 판단했어요. 운영자가 YOUTUBE_COOKIES_FILE에 유효한 cookies.txt를 설정해야 합니다."
+    return " YouTube 링크나 서버 로그를 확인해 주세요."
 
 
 def _format_duration(seconds: int | None) -> str:
@@ -175,9 +195,18 @@ class Music(commands.Cog):
                 stream_url = info.get("url")
                 if not stream_url:
                     raise RuntimeError("오디오 스트림을 찾지 못했습니다")
+                headers = "\r\n".join(
+                    f"{key}: {value}" for key, value in info.get("http_headers", {}).items()
+                )
+                before_options = (
+                    f"-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
+                    f"-ss {player.seek_position:.2f}"
+                )
+                if headers:
+                    before_options += f" -headers {shlex.quote(headers + chr(13) + chr(10))}"
                 source = discord.FFmpegPCMAudio(
                     stream_url,
-                    before_options=f"-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -ss {player.seek_position:.2f}",
+                    before_options=before_options,
                     options=f"-vn -af {_atempo(player.speed)}",
                 )
                 player.seek_position = 0
@@ -198,10 +227,13 @@ class Music(commands.Cog):
                 await done_event.wait()
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 log.exception("음악 재생 실패 guild=%s", player.guild_id)
                 try:
-                    await player.text_channel.send(f"⚠️ **{track.title}** 재생에 실패해 다음 곡으로 넘어갈게요.")
+                    detail = _youtube_error_hint(exc)
+                    await player.text_channel.send(
+                        f"⚠️ **{track.title}** 재생에 실패해 다음 곡으로 넘어갈게요.{detail}"
+                    )
                 except discord.HTTPException:
                     pass
             else:
@@ -244,8 +276,11 @@ class Music(commands.Cog):
                     info = next((entry for entry in info["entries"] if entry), None)
                 if not info:
                     raise ValueError("검색 결과 없음")
-            except Exception:
-                await ctx.reply("링크 정보를 가져오지 못했어요. 링크를 확인하고 다시 시도해 주세요.", mention_author=False)
+            except Exception as exc:
+                await ctx.reply(
+                    f"링크 정보를 가져오지 못했어요.{_youtube_error_hint(exc)}",
+                    mention_author=False,
+                )
                 return
             track = self._track(info, ctx.author.display_name)
             await self._enqueue(player, track)
@@ -254,7 +289,15 @@ class Music(commands.Cog):
             try:
                 info = await asyncio.to_thread(_extract, query, search=True, limit=SEARCH_RESULTS)
                 results = [entry for entry in info.get("entries", []) if entry]
-            except Exception:
+            except Exception as exc:
+                log.exception("YouTube 검색 실패 guild=%s", ctx.guild.id)
+                if _requires_cookies(exc):
+                    await ctx.reply(
+                        "YouTube가 서버 요청을 봇으로 판단해 검색을 차단했어요. "
+                        "운영자가 YOUTUBE_COOKIES_FILE에 유효한 cookies.txt를 설정해야 합니다.",
+                        mention_author=False,
+                    )
+                    return
                 results = []
             if not results:
                 await ctx.reply("검색 결과가 없어요. 다른 검색어로 시도해 주세요.", mention_author=False)

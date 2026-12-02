@@ -43,7 +43,9 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render.com 무료 플�
    - `MESSAGE CONTENT INTENT` (`ㅍ` 명령어 인식)
 4. **OAuth2 → URL Generator**: scope `bot`, 권한 `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `View Channels`, `Connect`, `Speak`, `Manage Messages` → 생성된 URL 로 서버에 초대. `Manage Messages`는 끝말잇기 입력 메시지를 지우는 데 필요합니다.
 
-음악 기능은 `discord.py[voice]`, `yt-dlp`, 시스템의 FFmpeg를 사용합니다. Render 배포는 저장소의 `apt.txt`에서 FFmpeg를 설치합니다. 다른 호스팅 환경에서는 FFmpeg를 별도로 설치하고 실행 경로를 PATH에 추가하세요. 호스팅 환경의 Discord 음성 UDP 연결이 허용되어야 음성 재생이 가능합니다.
+음악 기능은 `discord.py[voice]`, 최신 `yt-dlp`, Node.js(YouTube 자바스크립트 챌린지 처리), 시스템의 FFmpeg를 사용합니다. Render 배포는 저장소의 `apt.txt`에서 Node.js와 FFmpeg를 설치합니다. 다른 호스팅 환경에서는 이 프로그램들을 설치하고 실행 경로를 PATH에 추가하세요. 호스팅 환경의 Discord 음성 UDP 연결이 허용되어야 음성 재생이 가능합니다.
+
+YouTube에서 `Sign in to confirm you’re not a bot` 오류가 나오면 YouTube 쿠키를 Netscape 형식의 `cookies.txt`로 내보내고, 배포 서비스에 `YOUTUBE_COOKIES_FILE` 환경 변수로 그 파일의 경로를 지정하세요. 쿠키 파일은 저장소에 올리지 말고 배포 환경의 비밀 파일 기능을 사용하세요. 쿠키는 만료될 수 있으므로 오류가 다시 나면 갱신해야 합니다. 검색과 재생 모두 이 쿠키를 사용합니다.
 
 ## 2. 설정 저장용 MongoDB (무료)
 
