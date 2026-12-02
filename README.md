@@ -1,6 +1,6 @@
 # 🍞 FrenchToast
 
-Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render.com 무료 플랜 24시간 구동
+Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render 배포 지원
 
 ## 기능
 
@@ -43,9 +43,7 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render.com 무료 플�
    - `MESSAGE CONTENT INTENT` (`ㅍ` 명령어 인식)
 4. **OAuth2 → URL Generator**: scope `bot`, 권한 `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `View Channels`, `Connect`, `Speak`, `Manage Messages` → 생성된 URL 로 서버에 초대. `Manage Messages`는 끝말잇기 입력 메시지를 지우는 데 필요합니다.
 
-음악 기능은 `discord.py[voice]`, 최신 `yt-dlp`, Node.js(YouTube 자바스크립트 챌린지 처리), 시스템의 FFmpeg를 사용합니다. Render 배포는 저장소의 `apt.txt`에서 Node.js와 FFmpeg를 설치합니다. 다른 호스팅 환경에서는 이 프로그램들을 설치하고 실행 경로를 PATH에 추가하세요. 호스팅 환경의 Discord 음성 UDP 연결이 허용되어야 음성 재생이 가능합니다.
-
-YouTube에서 `Sign in to confirm you’re not a bot` 오류가 나오면 YouTube 쿠키를 Netscape 형식의 `cookies.txt`로 내보내고, 배포 서비스에 `YOUTUBE_COOKIES_FILE` 환경 변수로 그 파일의 경로를 지정하세요. 쿠키 파일은 저장소에 올리지 말고 배포 환경의 비밀 파일 기능을 사용하세요. 쿠키는 만료될 수 있으므로 오류가 다시 나면 갱신해야 합니다. 검색과 재생 모두 이 쿠키를 사용합니다.
+음악 기능은 `discord.py[voice]`, Wavelink, 별도 Lavalink 오디오 노드와 Lavalink YouTube 소스 플러그인을 사용합니다. Render Blueprint는 봇과 Lavalink 서비스를 함께 구성하고, YouTube 여러 클라이언트와 OAuth 지원을 켭니다. YouTube가 데이터센터 요청을 계속 차단하면 OAuth 인증이 필요할 수 있습니다. 이 경우 주 계정 대신 전용 계정을 사용하고, Lavalink 로그의 기기 인증 안내에 따라 인증한 뒤 발급된 refresh token을 Lavalink 서비스의 `YOUTUBE_OAUTH_REFRESH_TOKEN` 비밀 환경 변수로 등록하세요. OAuth가 차단을 항상 해결해 주는 것은 아닙니다. [YouTube 소스 플러그인 안내](https://github.com/lavalink-devs/youtube-source#using-oauth-tokens)
 
 ## 2. 설정 저장용 MongoDB (무료)
 
@@ -58,20 +56,19 @@ Render 무료 플랜은 디스크가 휘발성이라 재시작마다 파일이 �
 ## 3. Render 배포
 
 1. 이 폴더를 GitHub 저장소로 push
-2. Render 대시보드 → **New → Blueprint** → 저장소 선택 (`render.yaml` 자동 인식)
-   - 또는 **New → Web Service**, Build `pip install -r requirements.txt`, Start `python main.py`, Instance Type **Free**
-3. 환경변수 `DISCORD_TOKEN`, `MONGODB_URI` 입력 → 배포
+2. Render 대시보드 → **New → Blueprint** → 저장소 선택 (`render.yaml` 자동 인식). Blueprint는 `frenchtoast` 봇과 `frenchtoast-lavalink` 오디오 서비스를 만듭니다. 배포 후 두 서비스의 공개 주소가 `render.yaml`의 `LAVALINK_URI`와 일치하는지 확인하세요. 이름이 이미 사용 중이라 주소를 바꿨다면 봇 서비스의 `LAVALINK_URI`도 바꾸세요.
+3. `DISCORD_TOKEN`, `MONGODB_URI` 입력 → 배포
+4. YouTube 차단이 계속되면 Lavalink 로그의 OAuth 기기 인증 절차를 완료하고 발급된 refresh token을 Lavalink 서비스의 `YOUTUBE_OAUTH_REFRESH_TOKEN` 비밀 환경 변수로 등록한 뒤 재배포하세요. OAuth 계정 차단 가능성에 대비해 전용 Google 계정을 권장하며, OAuth가 항상 문제를 해결하지는 않습니다.
 
 ### 24시간 깨어 있게 하기
 
-Render 무료 Web Service 는 **15분간 HTTP 요청이 없으면 슬립**합니다(봇도 오프라인이 됨).
-https://uptimerobot.com (무료) 에서 HTTP(s) 모니터를 만들고 `https://<앱이름>.onrender.com/health` 를 **5분 간격**으로 등록하세요.
+Render 무료 Web Service 는 **15분간 HTTP 요청이 없으면 슬립**합니다. 봇과 Lavalink를 각각 무료로 만들면 두 서비스 모두 슬립할 수 있고, 무료 인스턴스 시간도 두 서비스가 함께 사용합니다. 음악 명령을 처음 실행할 때 Lavalink가 깨어나는 동안 지연될 수 있습니다.
 
-> 참고: Render 무료 플랜은 월 750 인스턴스 시간 제공 → 봇 1개를 한 달 내내 돌리기에 충분합니다.
+Render 무료 인스턴스 시간은 워크스페이스 단위로 계산됩니다. 두 서비스를 한 달 내내 켜 두려면 무료 시간 한도를 넘기므로 유료 플랜이 필요합니다. Uptime 모니터로 무료 서비스의 슬립을 막을 수는 없습니다.
 
 ## 로컬 실행
 
-로그는 콘솔에 출력되며 Render 대시보드의 서비스 로그에서 확인할 수 있습니다. 기본 레벨은 `INFO`이고, 상세 진단이 필요하면 환경변수 `LOG_LEVEL=DEBUG`로 설정하세요. Render 무료 서비스의 로컬 파일은 재시작·재배포 후 보존되지 않으므로 로그 파일은 생성하지 않습니다.
+로그는 콘솔에 출력되며 Render 대시보드의 봇 및 Lavalink 서비스 로그에서 확인할 수 있습니다. YouTube OAuth 인증이 필요하면 Lavalink 로그의 안내를 확인하세요. 기본 레벨은 `INFO`이고, 봇 상세 로그가 필요하면 `LOG_LEVEL=DEBUG`로 설정하세요. Render 무료 서비스의 로컬 파일은 재시작·재배포 후 보존되지 않으므로 로그 파일은 생성하지 않습니다.
 
 ```bash
 python -m venv .venv
@@ -89,6 +86,7 @@ copy .env.example .env
 ```bash
 python main.py
 ```
+로컬 음악 재생에는 별도로 Lavalink 서버도 실행해야 합니다. Lavalink의 접속 주소와 비밀번호를 `LAVALINK_URI` 및 `LAVALINK_SERVER_PASSWORD` 환경 변수에 설정하세요. 로컬 Lavalink 설정은 `lavalink/application.yml`을 참고하세요.
 
 ## 구조
 
@@ -99,6 +97,7 @@ cogs/welcome.py    입장/퇴장 메시지
 cogs/gif.py        ㅍ움짤 GIF 변환
 cogs/general.py    도움말, 핑
 cogs/games.py      끝말잇기, 타자 연습
-cogs/music.py      서버별 음악 재생 및 제어
+cogs/music.py      서버별 음악 재생 및 제어 (Wavelink/Lavalink)
+lavalink/          Lavalink Docker 및 YouTube 플러그인 설정
 utils/storage.py   MongoDB / JSON 저장소
 ```

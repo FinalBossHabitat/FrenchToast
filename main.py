@@ -7,6 +7,7 @@ import logging
 import os
 
 import discord
+import wavelink
 from discord.ext import commands
 from dotenv import load_dotenv
 
@@ -48,6 +49,19 @@ class FrenchToast(commands.Bot):
 
     async def setup_hook(self) -> None:
         self._web_runner = await start_web_server(self)
+        lavalink_uri = os.getenv("LAVALINK_URI")
+        if not lavalink_uri:
+            host = os.getenv("LAVALINK_HOST", "127.0.0.1")
+            port = os.getenv("LAVALINK_PORT", "2333")
+            lavalink_uri = f"http://{host}:{port}"
+        node = wavelink.Node(
+            uri=lavalink_uri,
+            password=os.getenv("LAVALINK_SERVER_PASSWORD", "youshallnotpass"),
+            retries=None,
+            client=self,
+        )
+        await wavelink.Pool.connect(nodes=[node], client=self)
+        log.info("Lavalink 연결 시작: %s", lavalink_uri)
         for ext in ("cogs.welcome", "cogs.gif", "cogs.general", "cogs.games", "cogs.music", "cogs.moderation", "cogs.logging_cog", "cogs.hanyeong", "cogs.rolemenu"):
             await self.load_extension(ext)
             log.info("확장 로드: %s", ext)
@@ -117,6 +131,7 @@ class FrenchToast(commands.Bot):
             pass
 
     async def close(self) -> None:
+        await wavelink.Pool.close()
         await self.storage.close()
         if self._web_runner:
             await self._web_runner.cleanup()

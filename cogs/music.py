@@ -1,85 +1,40 @@
-"""서버별 음성 음악 재생."""
+"""서버별 Lavalink 음악 재생."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import os
-import re
-import shlex
-import shutil
-import tempfile
-import time
 from collections import deque
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import discord
-import yt_dlp
+import wavelink
 from discord.ext import commands
 
 log = logging.getLogger(__name__)
-
-
-def _prepare_cookiefile() -> str | None:
-    """Copy Render's read-only secret file to writable ephemeral storage."""
-    secret_path = os.getenv("YOUTUBE_COOKIES_FILE")
-    if not secret_path:
-        return None
-    if not os.path.isfile(secret_path):
-        log.warning("YOUTUBE_COOKIES_FILE 경로에 파일이 없습니다: %s", secret_path)
-        return None
-    try:
-        fd, writable_path = tempfile.mkstemp(prefix="frenchtoast-youtube-cookies-", suffix=".txt")
-        os.close(fd)
-        shutil.copyfile(secret_path, writable_path)
-        os.chmod(writable_path, 0o600)
-        log.info("YouTube 쿠키 파일을 임시 쓰기 가능 경로에 준비했습니다.")
-        return writable_path
-    except OSError:
-        log.exception("YouTube 쿠키 파일을 임시 경로에 복사하지 못했습니다.")
-        return None
-
-
-class YtDlpLogger:
-    """Keep yt-dlp's warnings visible in the bot's deployment logs."""
-
-    def debug(self, message: str) -> None:
-        if message.startswith("[debug]"):
-            log.debug("yt-dlp %s", message)
-
-    def warning(self, message: str) -> None:
-        log.warning("yt-dlp %s", message)
-
-    def error(self, message: str) -> None:
-        log.error("yt-dlp %s", message)
-
-YDL_OPTIONS = {
-    "format": "bestaudio/best",
-    "quiet": True,
-    "no_warnings": False,
-    "noplaylist": True,
-    "default_search": "ytsearch",
-    "skip_download": True,
-    "source_address": "0.0.0.0",
-    "logger": YtDlpLogger(),
-    "verbose": True,
-    # YouTube increasingly requires a signed-in session from hosted IPs.
-    # Configure this as a secret file path in the deployment environment.
-    "cookiefile": _prepare_cookiefile(),
-    # Use the JavaScript challenge runtime installed by the deployment image.
-    "js_runtimes": {"node": {}},
-}
 MAX_QUEUE = 50
 SEARCH_RESULTS = 5
 
 
 @dataclass
 class Track:
-    title: str
-    webpage_url: str
-    duration: int | None
+    playable: wavelink.Playable
     requester: str
+
+    @property
+    def title(self) -> str:
+        return self.playable.title or "제목 없음"
+
+    @property
+    def webpage_url(self) -> str:
+        return self.playable.uri or ""
+
+    @property
+    def duration(self) -> int | None:
+        if self.playable.is_stream:
+            return None
+        return int(self.playable.length / 1000)
 
 
 @dataclass
@@ -87,41 +42,16 @@ class GuildPlayer:
     guild_id: int
     text_channel: discord.abc.Messageable
     queue: deque[Track]
-    voice: discord.VoiceClient | None = None
+    voice: wavelink.Player | None = None
     current: Track | None = None
     repeat: str = "off"  # off, track, queue
     speed: float = 1.0
     paused: bool = False
-    started_at: float = 0.0
-    position: float = 0.0
     seek_position: float = 0.0
     task: asyncio.Task | None = None
     done: asyncio.Event | None = None
     skipped: bool = False
-
-
-def _extract(query: str, *, search: bool = False, limit: int = 1):
-    options = dict(YDL_OPTIONS)
-    if search:
-        options["default_search"] = f"ytsearch{limit}"
-    log.info("YouTube 추출 시작 (yt-dlp %s)", yt_dlp.version.__version__)
-    with yt_dlp.YoutubeDL(options) as ydl:
-        return ydl.extract_info(query, download=False)
-
-
-def _requires_cookies(error: Exception) -> bool:
-    message = str(error).lower()
-    return "sign in to confirm" in message or "not a bot" in message
-
-
-def _youtube_error_hint(error: Exception) -> str:
-    if _requires_cookies(error):
-        if YDL_OPTIONS["cookiefile"]:
-            return " YouTube 인증 쿠키가 만료됐을 수 있어요. 운영자가 쿠키 파일을 갱신해야 합니다."
-        return " YouTube가 서버 요청을 봇으로 판단했어요. 운영자가 YOUTUBE_COOKIES_FILE에 유효한 cookies.txt를 설정해야 합니다."
-    if "failed to extract any player response" in str(error).lower():
-        return " yt-dlp 업데이트 후에도 계속되면 YouTube 응답이 호스팅 서버에서 차단되는지 배포 로그를 확인해 주세요."
-    return " YouTube 링크나 서버 로그를 확인해 주세요."
+    playback_error: str | None = None
 
 
 def _format_duration(seconds: int | None) -> str:
@@ -130,32 +60,25 @@ def _format_duration(seconds: int | None) -> str:
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
-def _atempo(speed: float) -> str:
-    # FFmpeg atempo accepts each stage in [0.5, 2.0].
-    parts: list[str] = []
-    while speed > 2:
-        parts.append("atempo=2.0")
-        speed /= 2
-    while speed < 0.5:
-        parts.append("atempo=0.5")
-        speed /= 0.5
-    parts.append(f"atempo={speed:.2f}")
-    return ",".join(parts)
+def _search_tracks(result: list[wavelink.Playable] | wavelink.Playlist) -> list[wavelink.Playable]:
+    if isinstance(result, wavelink.Playlist):
+        return list(result.tracks)
+    return list(result)
 
 
 class SearchSelect(discord.ui.Select):
-    def __init__(self, cog: "Music", player: GuildPlayer, requester: discord.Member, results: list[dict]):
+    def __init__(self, cog: "Music", player: GuildPlayer, requester: discord.Member, results: list[wavelink.Playable]):
         self.cog = cog
         self.player = player
         self.requester = requester
         self.results = results
         options = [
             discord.SelectOption(
-                label=str(item.get("title", "제목 없음"))[:100],
-                description=f"{_format_duration(item.get('duration'))} · YouTube"[:100],
+                label=(track.title or "제목 없음")[:100],
+                description=f"{_format_duration(None if track.is_stream else int(track.length / 1000))} · YouTube"[:100],
                 value=str(index),
             )
-            for index, item in enumerate(results)
+            for index, track in enumerate(results)
         ]
         super().__init__(placeholder="재생할 곡을 선택하세요", options=options)
 
@@ -163,8 +86,7 @@ class SearchSelect(discord.ui.Select):
         if interaction.user.id != self.requester.id:
             await interaction.response.send_message("검색한 사람만 곡을 선택할 수 있어요.", ephemeral=True)
             return
-        item = self.results[int(self.values[0])]
-        track = self.cog._track(item, self.requester.display_name)
+        track = Track(self.results[int(self.values[0])], self.requester.display_name)
         try:
             await self.cog._enqueue(self.player, track)
         except commands.CommandError as exc:
@@ -174,7 +96,7 @@ class SearchSelect(discord.ui.Select):
 
 
 class SearchView(discord.ui.View):
-    def __init__(self, cog: "Music", player: GuildPlayer, requester: discord.Member, results: list[dict]):
+    def __init__(self, cog: "Music", player: GuildPlayer, requester: discord.Member, results: list[wavelink.Playable]):
         super().__init__(timeout=60)
         self.add_item(SearchSelect(cog, player, requester, results))
 
@@ -197,25 +119,19 @@ class Music(commands.Cog):
             player.text_channel = ctx.channel
         return player
 
-    def _track(self, item: dict, requester: str) -> Track:
-        return Track(
-            title=str(item.get("title") or "제목 없음"),
-            webpage_url=str(item.get("webpage_url") or item.get("url") or ""),
-            duration=int(item["duration"]) if item.get("duration") is not None else None,
-            requester=requester,
-        )
-
     async def _ensure_voice(self, ctx: commands.Context, player: GuildPlayer) -> bool:
         if not isinstance(ctx.author, discord.Member) or not ctx.author.voice or not ctx.author.voice.channel:
             await ctx.reply("먼저 음성 채널에 들어가 주세요.", mention_author=False)
             return False
         target = ctx.author.voice.channel
-        if ctx.voice_client and ctx.voice_client.is_connected():
-            if ctx.voice_client.channel != target:
-                await ctx.voice_client.move_to(target)
-            player.voice = ctx.voice_client
+        voice = ctx.voice_client
+        if voice and isinstance(voice, wavelink.Player) and voice.connected:
+            if voice.channel != target:
+                await voice.disconnect()
+                voice = await target.connect(cls=wavelink.Player)
         else:
-            player.voice = await target.connect()
+            voice = await target.connect(cls=wavelink.Player)
+        player.voice = voice
         return True
 
     async def _enqueue(self, player: GuildPlayer, track: Track) -> None:
@@ -226,55 +142,33 @@ class Music(commands.Cog):
             player.task = asyncio.create_task(self._play_loop(player))
 
     async def _play_loop(self, player: GuildPlayer) -> None:
-        while player.queue and player.voice and player.voice.is_connected():
+        while player.queue and player.voice and player.voice.connected:
             track = player.queue.popleft()
             player.current = track
-            player.position = 0
             player.skipped = False
+            player.playback_error = None
+            player.done = asyncio.Event()
             try:
-                info = await asyncio.to_thread(_extract, track.webpage_url)
-                stream_url = info.get("url")
-                if not stream_url:
-                    raise RuntimeError("오디오 스트림을 찾지 못했습니다")
-                headers = "\r\n".join(
-                    f"{key}: {value}" for key, value in info.get("http_headers", {}).items()
-                )
-                before_options = (
-                    f"-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
-                    f"-ss {player.seek_position:.2f}"
-                )
-                if headers:
-                    before_options += f" -headers {shlex.quote(headers + chr(13) + chr(10))}"
-                source = discord.FFmpegPCMAudio(
-                    stream_url,
-                    before_options=before_options,
-                    options=f"-vn -af {_atempo(player.speed)}",
-                )
+                if player.speed != 1.0:
+                    filters = player.voice.filters
+                    filters.timescale.set(speed=player.speed, pitch=1.0, rate=1.0)
+                    await player.voice.set_filters(filters)
+                else:
+                    await player.voice.set_filters()
+                await player.voice.play(track.playable, start=max(0, int(player.seek_position * 1000)))
                 player.seek_position = 0
-                player.done = asyncio.Event()
-                done_event = player.done
-                loop = self.bot.loop
                 await player.text_channel.send(
                     f"🎵 재생 중: **{track.title}** · {_format_duration(track.duration)} · {track.requester}"
                 )
-                if player.skipped:
-                    source.cleanup()
-                    continue
-                player.started_at = time.monotonic()
-                player.voice.play(
-                    source,
-                    after=lambda error: loop.call_soon_threadsafe(done_event.set),
-                )
-                await done_event.wait()
+                await player.done.wait()
+                if player.playback_error:
+                    raise RuntimeError(player.playback_error)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
-                log.exception("음악 재생 실패 guild=%s", player.guild_id)
+            except Exception:
+                log.exception("Lavalink 음악 재생 실패 guild=%s", player.guild_id)
                 try:
-                    detail = _youtube_error_hint(exc)
-                    await player.text_channel.send(
-                        f"⚠️ **{track.title}** 재생에 실패해 다음 곡으로 넘어갈게요.{detail}"
-                    )
+                    await player.text_channel.send(f"⚠️ **{track.title}** 재생에 실패해 다음 곡으로 넘어갈게요.")
                 except discord.HTTPException:
                     pass
             else:
@@ -286,9 +180,35 @@ class Music(commands.Cog):
             finally:
                 player.current = None
                 player.done = None
-                player.position = 0
+                player.playback_error = None
         if not player.queue:
             player.current = None
+
+    @commands.Cog.listener()
+    async def on_wavelink_track_end(self, payload: wavelink.TrackEndEventPayload) -> None:
+        if payload.player is None:
+            return
+        player = self.players.get(payload.player.guild.id)
+        if player and player.current and player.done and payload.track.encoded == player.current.playable.encoded:
+            player.done.set()
+
+    @commands.Cog.listener()
+    async def on_wavelink_track_exception(self, payload: wavelink.TrackExceptionEventPayload) -> None:
+        if payload.player is None:
+            return
+        player = self.players.get(payload.player.guild.id)
+        if player and player.current and player.done and payload.track.encoded == player.current.playable.encoded:
+            player.playback_error = getattr(payload.exception, "cause", None) or "Lavalink 트랙 오류"
+            player.done.set()
+
+    @commands.Cog.listener()
+    async def on_wavelink_track_stuck(self, payload: wavelink.TrackStuckEventPayload) -> None:
+        if payload.player is None:
+            return
+        player = self.players.get(payload.player.guild.id)
+        if player and player.current and player.done and payload.track.encoded == player.current.playable.encoded:
+            player.playback_error = "오디오 스트림이 멈췄어요."
+            player.done.set()
 
     @commands.command(name="참가", aliases=["join"])
     @commands.guild_only()
@@ -303,55 +223,42 @@ class Music(commands.Cog):
         if not isinstance(ctx.author, discord.Member) or not ctx.author.voice:
             await ctx.reply("먼저 음성 채널에 들어가 주세요.", mention_author=False)
             return
+        if query.startswith(("http://", "https://")):
+            parsed = urlparse(query)
+            if parsed.netloc.lower() not in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com", "youtube-nocookie.com", "www.youtube-nocookie.com"}:
+                await ctx.reply("현재는 YouTube 링크만 지원해요.", mention_author=False)
+                return
         player = self._player(ctx)
         if not await self._ensure_voice(ctx, player):
             return
-        if re.match(r"https?://", query, re.I):
-            parsed = urlparse(query)
-            if parsed.netloc.lower() not in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com"}:
-                await ctx.reply("현재는 YouTube 링크만 지원해요.", mention_author=False)
-                return
-            try:
-                info = await asyncio.to_thread(_extract, query)
-                if info.get("entries"):
-                    info = next((entry for entry in info["entries"] if entry), None)
-                if not info:
-                    raise ValueError("검색 결과 없음")
-            except Exception as exc:
-                await ctx.reply(
-                    f"링크 정보를 가져오지 못했어요.{_youtube_error_hint(exc)}",
-                    mention_author=False,
-                )
-                return
-            track = self._track(info, ctx.author.display_name)
+        try:
+            result = await wavelink.Playable.search(query, source=wavelink.TrackSource.YouTube)
+            results = _search_tracks(result)
+        except wavelink.LavalinkLoadException:
+            log.exception("Lavalink 검색 실패 guild=%s", ctx.guild.id)
+            await ctx.reply("Lavalink에서 곡을 찾지 못했어요. 노드와 YouTube 플러그인 로그를 확인해 주세요.", mention_author=False)
+            return
+        except Exception:
+            log.exception("Lavalink 연결/검색 실패 guild=%s", ctx.guild.id)
+            await ctx.reply("Lavalink에 연결할 수 없어요. 봇과 Lavalink 서비스 설정을 확인해 주세요.", mention_author=False)
+            return
+        if not results:
+            await ctx.reply("검색 결과가 없어요. 다른 검색어나 링크로 시도해 주세요.", mention_author=False)
+            return
+        if query.startswith(("http://", "https://")):
+            track = Track(results[0], ctx.author.display_name)
             await self._enqueue(player, track)
             await ctx.reply(f"✅ **{track.title}** 을(를) 재생 목록에 추가했어요.", mention_author=False)
-        else:
-            try:
-                info = await asyncio.to_thread(_extract, query, search=True, limit=SEARCH_RESULTS)
-                results = [entry for entry in info.get("entries", []) if entry]
-            except Exception as exc:
-                log.exception("YouTube 검색 실패 guild=%s", ctx.guild.id)
-                if _requires_cookies(exc):
-                    await ctx.reply(
-                        "YouTube가 서버 요청을 봇으로 판단해 검색을 차단했어요. "
-                        "운영자가 YOUTUBE_COOKIES_FILE에 유효한 cookies.txt를 설정해야 합니다.",
-                        mention_author=False,
-                    )
-                    return
-                results = []
-            if not results:
-                await ctx.reply("검색 결과가 없어요. 다른 검색어로 시도해 주세요.", mention_author=False)
-                return
-            await ctx.reply("검색 결과에서 곡을 골라 주세요.", view=SearchView(self, player, ctx.author, results), mention_author=False)
+            return
+        results = results[:SEARCH_RESULTS]
+        await ctx.reply("검색 결과에서 곡을 골라 주세요.", view=SearchView(self, player, ctx.author, results), mention_author=False)
 
     @commands.command(name="일시정지", aliases=["pause"])
     @commands.guild_only()
     async def pause(self, ctx: commands.Context):
         player = self.players.get(ctx.guild.id)
-        if player and player.voice and player.voice.is_playing():
-            player.position += (time.monotonic() - player.started_at) * player.speed
-            player.voice.pause()
+        if player and player.voice and player.current and player.voice.playing:
+            await player.voice.pause(True)
             player.paused = True
             await ctx.reply("⏸️ 일시정지했어요.", mention_author=False)
         else:
@@ -361,9 +268,8 @@ class Music(commands.Cog):
     @commands.guild_only()
     async def resume(self, ctx: commands.Context):
         player = self.players.get(ctx.guild.id)
-        if player and player.voice and player.voice.is_paused():
-            player.voice.resume()
-            player.started_at = time.monotonic()
+        if player and player.voice and player.voice.paused:
+            await player.voice.pause(False)
             player.paused = False
             await ctx.reply("▶️ 재생을 이어갈게요.", mention_author=False)
         else:
@@ -376,24 +282,17 @@ class Music(commands.Cog):
             await ctx.reply("배속은 0.5부터 2.0까지 설정할 수 있어요.", mention_author=False)
             return
         player = self.players.get(ctx.guild.id)
-        if not player or not player.current:
+        if not player or not player.current or not player.voice:
             await ctx.reply("재생 중인 곡이 없어요.", mention_author=False)
             return
-        was_paused = player.voice.is_paused()
-        if player.voice.is_playing() or was_paused:
-            if not was_paused:
-                player.position += (time.monotonic() - player.started_at) * player.speed
-            player.seek_position = player.position
-            track = player.current
-            player.queue.appendleft(track)
-            player.skipped = True
-            player.voice.stop()
-            player.speed = rate
-            if player.done:
-                player.done.set()
+        filters = player.voice.filters
+        if rate == 1.0:
+            filters.timescale.reset()
         else:
-            player.speed = rate
-        await ctx.reply(f"⏩ 배속을 {rate:g}배로 설정했어요. 곡 재시작 시 적용돼요.", mention_author=False)
+            filters.timescale.set(speed=rate, pitch=1.0, rate=1.0)
+        await player.voice.set_filters(filters)
+        player.speed = rate
+        await ctx.reply(f"⏩ 배속을 {rate:g}배로 설정했어요.", mention_author=False)
 
     @commands.command(name="스킵", aliases=["skip"])
     @commands.guild_only()
@@ -401,8 +300,8 @@ class Music(commands.Cog):
         player = self.players.get(ctx.guild.id)
         if player and player.current:
             player.skipped = True
-            if player.voice and (player.voice.is_playing() or player.voice.is_paused()):
-                player.voice.stop()
+            if player.voice and player.voice.playing:
+                await player.voice.stop()
             if player.done:
                 player.done.set()
             await ctx.reply("⏭️ 다음 곡으로 넘어갈게요.", mention_author=False)
@@ -447,13 +346,13 @@ class Music(commands.Cog):
     @commands.guild_only()
     async def leave(self, ctx: commands.Context):
         player = self.players.pop(ctx.guild.id, None)
-        if not ctx.voice_client:
-            await ctx.reply("음성 채널에 참가해 있지 않아요.", mention_author=False)
-            return
         if player:
             player.queue.clear()
             if player.task and not player.task.done():
                 player.task.cancel()
+        if not ctx.voice_client:
+            await ctx.reply("음성 채널에 참가해 있지 않아요.", mention_author=False)
+            return
         await ctx.voice_client.disconnect(force=True)
         await ctx.reply("👋 음성 채널에서 나왔어요.", mention_author=False)
 
@@ -461,9 +360,3 @@ class Music(commands.Cog):
         for player in self.players.values():
             if player.task and not player.task.done():
                 player.task.cancel()
-            if player.voice and player.voice.is_connected():
-                await player.voice.disconnect(force=True)
-
-
-async def setup(bot: commands.Bot) -> None:
-    await bot.add_cog(Music(bot))
