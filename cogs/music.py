@@ -18,14 +18,30 @@ from discord.ext import commands
 
 log = logging.getLogger(__name__)
 
+
+class YtDlpLogger:
+    """Keep yt-dlp's warnings visible in the bot's deployment logs."""
+
+    def debug(self, message: str) -> None:
+        if message.startswith("[debug]"):
+            log.debug("yt-dlp %s", message)
+
+    def warning(self, message: str) -> None:
+        log.warning("yt-dlp %s", message)
+
+    def error(self, message: str) -> None:
+        log.error("yt-dlp %s", message)
+
 YDL_OPTIONS = {
     "format": "bestaudio/best",
     "quiet": True,
-    "no_warnings": True,
+    "no_warnings": False,
     "noplaylist": True,
     "default_search": "ytsearch",
     "skip_download": True,
     "source_address": "0.0.0.0",
+    "logger": YtDlpLogger(),
+    "verbose": True,
     # YouTube increasingly requires a signed-in session from hosted IPs.
     # Configure this as a secret file path in the deployment environment.
     "cookiefile": os.getenv("YOUTUBE_COOKIES_FILE") or None,
@@ -66,6 +82,7 @@ def _extract(query: str, *, search: bool = False, limit: int = 1):
     options = dict(YDL_OPTIONS)
     if search:
         options["default_search"] = f"ytsearch{limit}"
+    log.info("YouTube 추출 시작 (yt-dlp %s)", yt_dlp.version.__version__)
     with yt_dlp.YoutubeDL(options) as ydl:
         return ydl.extract_info(query, download=False)
 
@@ -80,6 +97,8 @@ def _youtube_error_hint(error: Exception) -> str:
         if YDL_OPTIONS["cookiefile"]:
             return " YouTube 인증 쿠키가 만료됐을 수 있어요. 운영자가 쿠키 파일을 갱신해야 합니다."
         return " YouTube가 서버 요청을 봇으로 판단했어요. 운영자가 YOUTUBE_COOKIES_FILE에 유효한 cookies.txt를 설정해야 합니다."
+    if "failed to extract any player response" in str(error).lower():
+        return " yt-dlp 업데이트 후에도 계속되면 YouTube 응답이 호스팅 서버에서 차단되는지 배포 로그를 확인해 주세요."
     return " YouTube 링크나 서버 로그를 확인해 주세요."
 
 
