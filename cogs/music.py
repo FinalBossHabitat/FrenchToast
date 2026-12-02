@@ -289,12 +289,19 @@ class Music(commands.Cog):
                     _has_soundcloud_client_id(),
                     exc,
                 )
-                try:
-                    await player.text_channel.send(
+                if "This video is DRM protected" in str(exc):
+                    message = (
+                        f"⛔ **{track.title}**은(는) SoundCloud에서 DRM 보호 중이라 재생할 수 없어요. "
+                        "검색 결과에서 다른 곡을 선택해 주세요."
+                    )
+                else:
+                    message = (
                         f"⚠️ **{track.title}**의 SoundCloud 정보를 가져오지 못했어요. "
                         "client ID가 거부됐거나 SoundCloud가 서버 요청을 차단했을 수 있어요. "
                         "운영자는 SOUNDCLOUD_CLIENT_ID를 최신 값으로 확인해 주세요."
                     )
+                try:
+                    await player.text_channel.send(message)
                 except discord.HTTPException:
                     pass
             except Exception:
