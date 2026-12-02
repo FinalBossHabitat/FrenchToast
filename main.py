@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from importlib.metadata import PackageNotFoundError, version
 import logging
 import os
 
@@ -54,6 +55,15 @@ class FrenchToast(commands.Bot):
 
     async def on_ready(self) -> None:
         log.info("로그인 완료: %s (ID %s) / 서버 %d개", self.user, self.user.id, len(self.guilds))
+        try:
+            davey_version = version("davey")
+        except PackageNotFoundError:
+            davey_version = "missing"
+        log.info(
+            "음성 라이브러리 버전 discord.py=%s davey=%s",
+            discord.__version__,
+            davey_version,
+        )
 
     async def on_command_error(self, ctx: commands.Context, error: commands.CommandError) -> None:
         error = getattr(error, "original", error)
