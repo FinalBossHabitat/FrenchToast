@@ -360,3 +360,7 @@ class Music(commands.Cog):
         for player in self.players.values():
             if player.task and not player.task.done():
                 player.task.cancel()
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Music(bot))
