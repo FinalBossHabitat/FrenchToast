@@ -101,6 +101,27 @@ def _has_soundcloud_client_id() -> bool:
     return bool(re.fullmatch(r"[0-9a-zA-Z]{32}", os.getenv("SOUNDCLOUD_CLIENT_ID", "").strip()))
 
 
+class _FFmpegLogSink:
+    """Forward FFmpeg warnings without leaking signed stream URLs into logs."""
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+
+    def write(self, chunk: bytes) -> int:
+        self._buffer.extend(chunk)
+        while b"\n" in self._buffer:
+            line, _, remainder = self._buffer.partition(b"\n")
+            self._buffer = bytearray(remainder)
+            self._log_line(line)
+        return len(chunk)
+
+    def _log_line(self, line: bytes) -> None:
+        message = line.decode("utf-8", errors="replace").strip()
+        if message:
+            message = re.sub(r"https?://\S+", "<stream-url>", message)
+            log.warning("FFmpeg: %s", message[:500])
+
+
 def _track_from_info(info: dict, requester: str) -> Track | None:
     url = info.get("webpage_url") or info.get("original_url") or info.get("url")
     if not url:
@@ -225,7 +246,7 @@ class Music(commands.Cog):
                 info = await asyncio.to_thread(_extract_stream, track.webpage_url)
                 headers = info.get("http_headers") or {}
                 header_text = "".join(f"{key}: {value}\r\n" for key, value in headers.items())
-                before_options = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+                before_options = "-nostdin -loglevel warning -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
                 if start_position > 0:
                     before_options += f" -ss {start_position:.2f}"
                 if header_text:
@@ -233,10 +254,13 @@ class Music(commands.Cog):
                 audio_options = "-vn"
                 if player.speed != 1.0:
                     audio_options += f" -filter:a atempo={player.speed:g}"
-                source = discord.PCMVolumeTransformer(
-                    discord.FFmpegPCMAudio(info["url"], before_options=before_options, options=audio_options),
-                    volume=0.7,
+                ffmpeg_source = discord.FFmpegPCMAudio(
+                    info["url"],
+                    before_options=before_options,
+                    options=audio_options,
+                    stderr=_FFmpegLogSink(),
                 )
+                source = discord.PCMVolumeTransformer(ffmpeg_source, volume=0.7)
                 loop = asyncio.get_running_loop()
                 done = player.done
 
@@ -253,6 +277,9 @@ class Music(commands.Cog):
                 await player.done.wait()
                 if player.playback_error:
                     raise RuntimeError(player.playback_error)
+                ffmpeg_process = getattr(ffmpeg_source, "_process", None)
+                if ffmpeg_process is not None and ffmpeg_process.poll() not in (None, 0):
+                    raise RuntimeError(f"FFmpeg 종료 코드: {ffmpeg_process.returncode}")
             except asyncio.CancelledError:
                 raise
             except yt_dlp.utils.DownloadError as exc:
