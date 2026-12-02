@@ -222,6 +222,11 @@ class Music(commands.Cog):
             await ctx.reply("음성 채널에 연결하지 못했어요. 봇의 음성 권한을 확인하고 다시 시도해 주세요.", mention_author=False)
             return False
         player.voice = voice
+        log.info(
+            "Discord 음성 연결 완료 guild=%s channel=%s",
+            ctx.guild.id,
+            target.id,
+        )
         return True
 
     async def _enqueue(self, player: GuildPlayer, track: Track) -> None:
@@ -244,6 +249,15 @@ class Music(commands.Cog):
             player.done = asyncio.Event()
             try:
                 info = await asyncio.to_thread(_extract_stream, track.webpage_url)
+                stream_host = urlparse(info["url"]).hostname or "unknown"
+                log.info(
+                    "음원 스트림 추출 완료 guild=%s title=%r host=%s protocol=%s ext=%s",
+                    player.guild_id,
+                    track.title,
+                    stream_host,
+                    info.get("protocol", "unknown"),
+                    info.get("ext", "unknown"),
+                )
                 headers = info.get("http_headers") or {}
                 header_text = "".join(f"{key}: {value}\r\n" for key, value in headers.items())
                 before_options = "-nostdin -loglevel warning -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
@@ -267,10 +281,28 @@ class Music(commands.Cog):
                 def after_playback(error: Exception | None) -> None:
                     if error:
                         player.playback_error = str(error)
+                        log.error(
+                            "Discord 음성 재생 콜백 오류 guild=%s title=%r: %s",
+                            player.guild_id,
+                            track.title,
+                            error,
+                        )
+                    else:
+                        log.info(
+                            "Discord 음성 재생 종료 guild=%s title=%r",
+                            player.guild_id,
+                            track.title,
+                        )
                     loop.call_soon_threadsafe(done.set)
 
                 player.voice.play(source, after=after_playback)
                 player.started_at = time.monotonic()
+                log.info(
+                    "Discord 음성 재생 시작 guild=%s title=%r channel=%s",
+                    player.guild_id,
+                    track.title,
+                    getattr(player.voice.channel, "id", "unknown"),
+                )
                 await player.text_channel.send(
                     f"🎵 재생 중: **{track.title}** · {_format_duration(track.duration)} · {track.requester}"
                 )
@@ -340,6 +372,12 @@ class Music(commands.Cog):
     @commands.command(name="재생", aliases=["play"])
     @commands.guild_only()
     async def play(self, ctx: commands.Context, *, query: str):
+        log.info(
+            "음악 재생 명령 수신 guild=%s user=%s query=%r",
+            ctx.guild.id if ctx.guild else "unknown",
+            ctx.author.id,
+            query[:160],
+        )
         if not isinstance(ctx.author, discord.Member) or not ctx.author.voice:
             await ctx.reply("먼저 음성 채널에 들어가 주세요.", mention_author=False)
             return
