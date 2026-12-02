@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import re
 import shlex
 import time
 from collections import deque
@@ -22,7 +24,6 @@ YDL_OPTIONS = {
     "no_warnings": True,
     "extract_flat": "in_playlist",
     "skip_download": True,
-    "impersonate": "chrome",
 }
 
 
@@ -61,12 +62,24 @@ def _format_duration(seconds: int | None) -> str:
 
 def _soundcloud_entries(query: str) -> list[dict]:
     with yt_dlp.YoutubeDL(YDL_OPTIONS) as ydl:
+        _seed_soundcloud_client_id(ydl)
         result = ydl.extract_info(query, download=False)
     if not result:
         return []
     if result.get("entries") is not None:
         return [entry for entry in result["entries"] if entry][:MAX_QUEUE]
     return [result]
+
+
+def _seed_soundcloud_client_id(ydl: yt_dlp.YoutubeDL) -> None:
+    """Seed yt-dlp's SoundCloud cache to avoid fetching the WAF-blocked homepage."""
+    client_id = os.getenv("SOUNDCLOUD_CLIENT_ID", "").strip()
+    if client_id and re.fullmatch(r"[0-9a-zA-Z]{32}", client_id):
+        ydl.cache.store("soundcloud", "client_id", client_id)
+
+
+def _has_soundcloud_client_id() -> bool:
+    return bool(re.fullmatch(r"[0-9a-zA-Z]{32}", os.getenv("SOUNDCLOUD_CLIENT_ID", "").strip()))
 
 
 def _track_from_info(info: dict, requester: str) -> Track | None:
@@ -87,8 +100,8 @@ def _extract_stream(url: str) -> dict:
         "no_warnings": True,
         "skip_download": True,
         "format": "bestaudio/best",
-        "impersonate": "chrome",
     }) as ydl:
+        _seed_soundcloud_client_id(ydl)
         info = ydl.extract_info(url, download=False)
     if info and info.get("entries"):
         info = next((entry for entry in info["entries"] if entry), None)
@@ -279,8 +292,19 @@ class Music(commands.Cog):
         try:
             entries = await asyncio.to_thread(_soundcloud_entries, search)
             results = [track for info in entries if (track := _track_from_info(info, ctx.author.display_name))]
+        except yt_dlp.utils.DownloadError as exc:
+            # SoundCloud may reject datacenter IPs before search starts. Keep
+            # yt-dlp's full traceback out of routine logs; it includes a long
+            # networking stack and does not help recover from a 403.
+            log.warning("SoundCloud 검색 실패 guild=%s: %s", ctx.guild.id, exc)
+            if not _has_soundcloud_client_id():
+                message = "SoundCloud 검색이 서버에서 차단됐어요. 운영자가 SOUNDCLOUD_CLIENT_ID를 설정해야 해요."
+            else:
+                message = "SoundCloud가 검색 요청을 거부했어요. 잠시 후 다시 시도해 주세요."
+            await ctx.reply(message, mention_author=False)
+            return
         except Exception:
-            log.exception("SoundCloud 검색 실패 guild=%s", ctx.guild.id)
+            log.exception("SoundCloud 처리 실패 guild=%s", ctx.guild.id)
             await ctx.reply("SoundCloud에서 곡을 찾지 못했어요. 검색어나 링크를 확인해 주세요.", mention_author=False)
             return
         if not results:

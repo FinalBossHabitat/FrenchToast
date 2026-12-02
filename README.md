@@ -45,6 +45,8 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render 배포 지원
 
 음악 기능은 `yt-dlp`로 SoundCloud 음원을 찾고 FFmpeg와 Discord 음성 연결로 직접 재생합니다. 별도 Lavalink 서비스는 필요하지 않습니다. `ㅍ재생 <검색어>` 또는 SoundCloud 링크를 사용하세요. SoundCloud에서 재생 가능한 공개 트랙만 재생됩니다.
 
+Render에서 SoundCloud 검색에 HTTP 403이 발생하면 서비스 환경 변수 `SOUNDCLOUD_CLIENT_ID`에 SoundCloud 웹 플레이어의 공개 client ID(영문·숫자 32자)를 설정하세요. yt-dlp가 SoundCloud 홈페이지에서 이 값을 자동으로 가져오는데, Render 서버 요청이 차단되는 경우 환경 변수 값을 캐시에 넣어 홈페이지 요청을 건너뜁니다.
+
 ## 2. 설정 저장용 MongoDB (무료)
 
 Render 무료 플랜은 디스크가 휘발성이라 재시작마다 파일이 사라집니다. 서버별 설정을 유지하려면:
