@@ -1,37 +1,13 @@
-envVarGroups:
-  - name: frenchtoast-lavalink-auth
-    envVars:
-      - key: LAVALINK_SERVER_PASSWORD
-        generateValue: true
-
 services:
   - type: web
     name: frenchtoast
-    runtime: python
+    runtime: docker
     plan: free
-    buildCommand: pip install -r requirements.txt
-    startCommand: python main.py
+    dockerfilePath: ./Dockerfile
     healthCheckPath: /health
     autoDeploy: true
     envVars:
-      - key: PYTHON_VERSION
-        value: 3.12.7
       - key: DISCORD_TOKEN
         sync: false
       - key: MONGODB_URI
         sync: false
-      - fromGroup: frenchtoast-lavalink-auth
-      - key: LAVALINK_URI
-        value: https://frenchtoast-lavalink.onrender.com
-
-  - type: web
-    name: frenchtoast-lavalink
-    runtime: docker
-    plan: free
-    region: oregon
-    dockerfilePath: ./lavalink/Dockerfile
-    autoDeploy: true
-    envVars:
-      - fromGroup: frenchtoast-lavalink-auth
-      - key: _JAVA_OPTIONS
-        value: -Xms64M -Xmx256M

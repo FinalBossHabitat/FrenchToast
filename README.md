@@ -20,7 +20,7 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render 배포 지원
 | `ㅍ역할메뉴 [단일\|다중] @역할... [제목]` | 드롭다운으로 역할을 받는 메시지 생성 (단일: 하나만, 다중: 여러 개 토글) | 역할 관리 |
 | `ㅍ끝말잇기` | 버튼으로 참가자를 모아 끝말잇기 (혼자 시작하면 봇과 대결) | 누구나 |
 | `ㅍ타자` / `ㅍ타자취소` | 한국어 문장 타자 연습 / 취소 | 누구나 |
-| `ㅍ참가` / `ㅍ재생 <검색어 또는 YouTube 링크>` | 음성 채널 참가 및 음악 재생 (검색 결과는 드롭다운에서 선택) | 누구나 |
+| `ㅍ참가` / `ㅍ재생 <검색어 또는 SoundCloud 링크>` | 음성 채널 참가 및 SoundCloud 음악 재생 (검색 결과는 드롭다운에서 선택) | 누구나 |
 | `ㅍ일시정지` / `ㅍ계속` / `ㅍ배속 <0.5~2>` / `ㅍ스킵` | 재생 제어 | 누구나 |
 | `ㅍ반복 [끄기\|곡\|목록]` / `ㅍ목록` / `ㅍ퇴장` | 반복 설정, 재생 목록 확인, 음성 채널 퇴장 | 누구나 |
 | `ㅍ도움` / `ㅍ핑` | 도움말 / 지연시간 | 누구나 |
@@ -43,7 +43,7 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render 배포 지원
    - `MESSAGE CONTENT INTENT` (`ㅍ` 명령어 인식)
 4. **OAuth2 → URL Generator**: scope `bot`, 권한 `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `View Channels`, `Connect`, `Speak`, `Manage Messages` → 생성된 URL 로 서버에 초대. `Manage Messages`는 끝말잇기 입력 메시지를 지우는 데 필요합니다.
 
-음악 기능은 `discord.py[voice]`, Wavelink, 별도 Lavalink 오디오 노드와 Lavalink YouTube 소스 플러그인을 사용합니다. Render Blueprint는 봇과 Lavalink 서비스를 함께 구성하고, YouTube 여러 클라이언트와 OAuth 지원을 켭니다. YouTube가 데이터센터 요청을 계속 차단하면 OAuth 인증이 필요할 수 있습니다. 이 경우 주 계정 대신 전용 계정을 사용하고, Lavalink 로그의 기기 인증 안내에 따라 인증한 뒤 발급된 refresh token을 Lavalink 서비스의 `YOUTUBE_OAUTH_REFRESH_TOKEN` 비밀 환경 변수로 등록하세요. OAuth가 차단을 항상 해결해 주는 것은 아닙니다. [YouTube 소스 플러그인 안내](https://github.com/lavalink-devs/youtube-source#using-oauth-tokens)
+음악 기능은 `yt-dlp`로 SoundCloud 음원을 찾고 FFmpeg와 Discord 음성 연결로 직접 재생합니다. 별도 Lavalink 서비스는 필요하지 않습니다. `ㅍ재생 <검색어>` 또는 SoundCloud 링크를 사용하세요. SoundCloud에서 재생 가능한 공개 트랙만 재생됩니다.
 
 ## 2. 설정 저장용 MongoDB (무료)
 
@@ -56,19 +56,19 @@ Render 무료 플랜은 디스크가 휘발성이라 재시작마다 파일이 �
 ## 3. Render 배포
 
 1. 이 폴더를 GitHub 저장소로 push
-2. Render 대시보드 → **New → Blueprint** → 저장소 선택 (`render.yaml` 자동 인식). Blueprint는 `frenchtoast` 봇과 `frenchtoast-lavalink` 오디오 서비스를 만듭니다. 배포 후 두 서비스의 공개 주소가 `render.yaml`의 `LAVALINK_URI`와 일치하는지 확인하세요. 이름이 이미 사용 중이라 주소를 바꿨다면 봇 서비스의 `LAVALINK_URI`도 바꾸세요.
+2. Render 대시보드 → **New → Blueprint** → 저장소 선택 (`render.yaml` 자동 인식). Blueprint는 봇과 음악 재생에 필요한 FFmpeg를 포함한 단일 `frenchtoast` 서비스를 만듭니다.
 3. `DISCORD_TOKEN`, `MONGODB_URI` 입력 → 배포
-4. YouTube 차단이 계속되면 Lavalink 로그의 OAuth 기기 인증 절차를 완료하고 발급된 refresh token을 Lavalink 서비스의 `YOUTUBE_OAUTH_REFRESH_TOKEN` 비밀 환경 변수로 등록한 뒤 재배포하세요. OAuth 계정 차단 가능성에 대비해 전용 Google 계정을 권장하며, OAuth가 항상 문제를 해결하지는 않습니다.
+4. 배포가 끝나면 음성 채널에서 `ㅍ참가` 후 `ㅍ재생 <검색어>` 또는 SoundCloud 링크로 재생하세요.
 
 ### 24시간 깨어 있게 하기
 
-Render 무료 Web Service 는 **15분간 HTTP 요청이 없으면 슬립**합니다. 봇과 Lavalink를 각각 무료로 만들면 두 서비스 모두 슬립할 수 있고, 무료 인스턴스 시간도 두 서비스가 함께 사용합니다. 음악 명령을 처음 실행할 때 Lavalink가 깨어나는 동안 지연될 수 있습니다.
+Render 무료 Web Service 는 **15분간 HTTP 요청이 없으면 슬립**합니다. 무료 플랜에서 봇이 잠들면 Discord 명령에도 응답하지 않으므로, 계속 사용하려면 유료 인스턴스를 사용하세요.
 
-Render 무료 인스턴스 시간은 워크스페이스 단위로 계산됩니다. 두 서비스를 한 달 내내 켜 두려면 무료 시간 한도를 넘기므로 유료 플랜이 필요합니다. Uptime 모니터로 무료 서비스의 슬립을 막을 수는 없습니다.
+Render 무료 인스턴스 시간은 워크스페이스 단위로 계산됩니다. Uptime 모니터로 무료 서비스의 슬립을 막을 수는 없습니다.
 
 ## 로컬 실행
 
-로그는 콘솔에 출력되며 Render 대시보드의 봇 및 Lavalink 서비스 로그에서 확인할 수 있습니다. YouTube OAuth 인증이 필요하면 Lavalink 로그의 안내를 확인하세요. 기본 레벨은 `INFO`이고, 봇 상세 로그가 필요하면 `LOG_LEVEL=DEBUG`로 설정하세요. Render 무료 서비스의 로컬 파일은 재시작·재배포 후 보존되지 않으므로 로그 파일은 생성하지 않습니다.
+로그는 콘솔에 출력되며 Render 대시보드의 `frenchtoast` 서비스 로그에서 확인할 수 있습니다. 기본 레벨은 `INFO`이고, 봇 상세 로그가 필요하면 `LOG_LEVEL=DEBUG`로 설정하세요. Render 무료 서비스의 로컬 파일은 재시작·재배포 후 보존되지 않으므로 로그 파일은 생성하지 않습니다.
 
 ```bash
 python -m venv .venv
@@ -86,7 +86,7 @@ copy .env.example .env
 ```bash
 python main.py
 ```
-로컬 음악 재생에는 별도로 Lavalink 서버도 실행해야 합니다. Lavalink의 접속 주소와 비밀번호를 `LAVALINK_URI` 및 `LAVALINK_SERVER_PASSWORD` 환경 변수에 설정하세요. 로컬 Lavalink 설정은 `lavalink/application.yml`을 참고하세요.
+로컬 음악 재생에는 FFmpeg가 설치되어 있어야 합니다. macOS는 `brew install ffmpeg`, Debian/Ubuntu는 `sudo apt install ffmpeg`로 설치할 수 있습니다. Render에서는 Docker 이미지에 FFmpeg가 포함됩니다.
 
 ## 구조
 
@@ -97,7 +97,7 @@ cogs/welcome.py    입장/퇴장 메시지
 cogs/gif.py        ㅍ움짤 GIF 변환
 cogs/general.py    도움말, 핑
 cogs/games.py      끝말잇기, 타자 연습
-cogs/music.py      서버별 음악 재생 및 제어 (Wavelink/Lavalink)
-lavalink/          Lavalink Docker 및 YouTube 플러그인 설정
+cogs/music.py      서버별 SoundCloud 검색 및 직접 재생
+Dockerfile         봇과 FFmpeg를 포함한 단일 서비스 이미지
 utils/storage.py   MongoDB / JSON 저장소
 ```
