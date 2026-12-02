@@ -7,6 +7,7 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render.com 무료 플�
 | 명령어 | 설명 | 권한 |
 |---|---|---|
 | `ㅍ움짤` + 이미지 | 이미지를 GIF 로 변환해 요청자 프로필·닉네임과 함께 임베드로 출력 | 누구나 |
+| `ㅍ거울 <위|아래|왼쪽|오른쪽>` + 이미지 | 원본 이미지를 선택한 방향으로 반사해 붙여 출력 | 누구나 |
 | `ㅍ입장설정 #채널 [메시지]` | 입장 메시지 채널/문구 설정 | 서버 관리 |
 | `ㅍ퇴장설정 #채널 [메시지]` | 퇴장 메시지 채널/문구 설정 | 서버 관리 |
 | `ㅍ입장끄기` / `ㅍ퇴장끄기` | 끄기 | 서버 관리 |
@@ -19,11 +20,16 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render.com 무료 플�
 | `ㅍ역할메뉴 [단일\|다중] @역할... [제목]` | 드롭다운으로 역할을 받는 메시지 생성 (단일: 하나만, 다중: 여러 개 토글) | 역할 관리 |
 | `ㅍ끝말잇기` | 버튼으로 참가자를 모아 끝말잇기 (혼자 시작하면 봇과 대결) | 누구나 |
 | `ㅍ타자` / `ㅍ타자취소` | 한국어 문장 타자 연습 / 취소 | 누구나 |
+| `ㅍ참가` / `ㅍ재생 <검색어 또는 YouTube 링크>` | 음성 채널 참가 및 음악 재생 (검색 결과는 드롭다운에서 선택) | 누구나 |
+| `ㅍ일시정지` / `ㅍ계속` / `ㅍ배속 <0.5~2>` / `ㅍ스킵` | 재생 제어 | 누구나 |
+| `ㅍ반복 [끄기\|곡\|목록]` / `ㅍ목록` / `ㅍ퇴장` | 반복 설정, 재생 목록 확인, 음성 채널 퇴장 | 누구나 |
 | `ㅍ도움` / `ㅍ핑` | 도움말 / 지연시간 | 누구나 |
 
 **`ㅍ움짤` 입력 방법**: 이미지 첨부, 이미지 URL, 커스텀 이모지, 또는 이미지가 있는 메시지에 답장하면서 `ㅍ움짤`.
 뒤에 텍스트를 붙이면 캡션이 됩니다 (`ㅍ움짤 오늘 점심`). PNG/JPG/WEBP/GIF/APNG/BMP 지원 (움직이는 WEBP·APNG 도 애니메이션 유지).
 서버 업로드 한도(기본 10MB)를 넘으면 자동으로 크기를 줄입니다. 봇에 **메시지 관리** 권한이 있으면 원본 명령 메시지는 지워집니다.
+
+**`ㅍ거울` 입력 방법**: `ㅍ거울 위`, `ㅍ거울 아래`, `ㅍ거울 왼쪽`, `ㅍ거울 오른쪽` 중 하나를 입력하고 이미지를 첨부하거나 URL을 붙이세요. 이미지 메시지에 답장하며 사용해도 됩니다. GIF는 첫 프레임을 PNG로 처리합니다.
 
 **메시지 치환자**: `{user}` 멘션 · `{name}` 닉네임 · `{username}` 아이디 · `{server}` 서버 이름 · `{count}` 인원 수
 예) `ㅍ입장설정 #환영 {user}님 어서오세요! {server}의 {count}번째 멤버입니다 🎉`
@@ -35,7 +41,9 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render.com 무료 플�
 3. 같은 Bot 탭의 **Privileged Gateway Intents** 에서 아래 두 개 **반드시 켜기**
    - `SERVER MEMBERS INTENT` (입장/퇴장 감지)
    - `MESSAGE CONTENT INTENT` (`ㅍ` 명령어 인식)
-4. **OAuth2 → URL Generator**: scope `bot`, 권한 `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `View Channels`, `Manage Messages` → 생성된 URL 로 서버에 초대. `Manage Messages`는 끝말잇기 입력 메시지를 지우는 데 필요합니다.
+4. **OAuth2 → URL Generator**: scope `bot`, 권한 `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `View Channels`, `Connect`, `Speak`, `Manage Messages` → 생성된 URL 로 서버에 초대. `Manage Messages`는 끝말잇기 입력 메시지를 지우는 데 필요합니다.
+
+음악 기능은 `discord.py[voice]`, `yt-dlp`, 시스템의 FFmpeg를 사용합니다. Render 배포는 저장소의 `apt.txt`에서 FFmpeg를 설치합니다. 다른 호스팅 환경에서는 FFmpeg를 별도로 설치하고 실행 경로를 PATH에 추가하세요. 호스팅 환경의 Discord 음성 UDP 연결이 허용되어야 음성 재생이 가능합니다.
 
 ## 2. 설정 저장용 MongoDB (무료)
 
@@ -89,5 +97,6 @@ cogs/welcome.py    입장/퇴장 메시지
 cogs/gif.py        ㅍ움짤 GIF 변환
 cogs/general.py    도움말, 핑
 cogs/games.py      끝말잇기, 타자 연습
+cogs/music.py      서버별 음악 재생 및 제어
 utils/storage.py   MongoDB / JSON 저장소
 ```

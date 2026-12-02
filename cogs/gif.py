@@ -76,6 +76,33 @@ def convert_to_gif(data: bytes, size_limit: int) -> tuple[bytes, int, int]:
     raise ConvertError("변환된 GIF 가 디스코드 업로드 용량을 초과해요. 더 짧거나 작은 이미지를 써주세요.")
 
 
+def mirror_image(data: bytes, direction: str) -> bytes:
+    """원본을 유지하고 지정한 쪽에 반사 이미지를 붙여 PNG로 반환한다."""
+    try:
+        with Image.open(io.BytesIO(data)) as src:
+            src.seek(0)
+            original = src.convert("RGBA")
+    except (UnidentifiedImageError, OSError) as e:
+        raise ConvertError("이미지 파일이 아니거나 지원하지 않는 형식이에요.") from e
+
+    width, height = original.size
+    if width * 2 > 12000 or height * 2 > 12000:
+        raise ConvertError("이미지가 너무 커서 처리할 수 없어요.")
+    if direction in ("위", "아래"):
+        reflected = original.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        result = Image.new("RGBA", (width, height * 2))
+        result.paste(reflected if direction == "위" else original, (0, 0))
+        result.paste(original if direction == "위" else reflected, (0, height))
+    else:
+        reflected = original.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        result = Image.new("RGBA", (width * 2, height))
+        result.paste(reflected if direction == "왼쪽" else original, (0, 0))
+        result.paste(original if direction == "왼쪽" else reflected, (width, 0))
+    buf = io.BytesIO()
+    result.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
 class Gif(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -187,6 +214,33 @@ class Gif(commands.Cog):
                 await ctx.message.delete()
             except discord.HTTPException:
                 pass
+
+    @commands.command(name="거울", aliases=["mirror"])
+    @commands.cooldown(1, 5, commands.BucketType.user)
+    async def make_mirror(self, ctx: commands.Context, direction: str = "", *, args: str = ""):
+        """ㅍ거울 <위|아래|왼쪽|오른쪽> [이미지 URL/첨부/답장]"""
+        direction = direction.strip().lower()
+        directions = {"위쪽": "위", "아래쪽": "아래", "좌": "왼쪽", "우": "오른쪽"}
+        direction = directions.get(direction, direction)
+        if direction not in ("위", "아래", "왼쪽", "오른쪽"):
+            await ctx.reply("사용법: `ㅍ거울 위|아래|왼쪽|오른쪽` (이미지를 첨부하거나 이미지 메시지에 답장하세요)", mention_author=False)
+            return
+
+        url, _ = await self._find_source(ctx, args)
+        if not url:
+            await ctx.reply("🖼️ 이미지를 첨부하거나 URL을 입력하고, 이미지 메시지에 답장해 주세요.", mention_author=False)
+            return
+        limit = (ctx.guild.filesize_limit if ctx.guild else 10 * 1024 * 1024) - 256 * 1024
+        async with ctx.typing():
+            try:
+                data = await self._download(url)
+                png_bytes = await asyncio.to_thread(mirror_image, data, direction)
+                if len(png_bytes) > limit:
+                    raise ConvertError("결과 이미지가 디스코드 업로드 용량을 초과해요.")
+            except ConvertError as e:
+                await ctx.reply(f"❌ {e}", mention_author=False)
+                return
+        await ctx.send(file=discord.File(io.BytesIO(png_bytes), filename="frenchtoast-mirror.png"))
 
 
 async def setup(bot: commands.Bot) -> None:
