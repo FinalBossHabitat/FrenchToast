@@ -17,7 +17,13 @@ from discord.ext import commands
 log = logging.getLogger(__name__)
 MAX_QUEUE = 50
 SEARCH_RESULTS = 5
-YDL_OPTIONS = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist", "skip_download": True}
+YDL_OPTIONS = {
+    "quiet": True,
+    "no_warnings": True,
+    "extract_flat": "in_playlist",
+    "skip_download": True,
+    "impersonate": "chrome",
+}
 
 
 @dataclass
@@ -76,7 +82,13 @@ def _track_from_info(info: dict, requester: str) -> Track | None:
 
 
 def _extract_stream(url: str) -> dict:
-    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "format": "bestaudio/best"}) as ydl:
+    with yt_dlp.YoutubeDL({
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "format": "bestaudio/best",
+        "impersonate": "chrome",
+    }) as ydl:
         info = ydl.extract_info(url, download=False)
     if info and info.get("entries"):
         info = next((entry for entry in info["entries"] if entry), None)
