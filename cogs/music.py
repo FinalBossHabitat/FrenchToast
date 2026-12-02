@@ -14,16 +14,19 @@ from urllib.parse import urlparse
 
 import discord
 import yt_dlp
+from yt_dlp.networking.impersonate import ImpersonateTarget
 from discord.ext import commands
 
 log = logging.getLogger(__name__)
 MAX_QUEUE = 50
 SEARCH_RESULTS = 5
+SOUNDCLOUD_IMPERSONATE = ImpersonateTarget("chrome", "136", "windows", "10")
 YDL_OPTIONS = {
     "quiet": True,
     "no_warnings": True,
     "extract_flat": "in_playlist",
     "skip_download": True,
+    "impersonate": SOUNDCLOUD_IMPERSONATE,
 }
 
 
@@ -100,6 +103,7 @@ def _extract_stream(url: str) -> dict:
         "no_warnings": True,
         "skip_download": True,
         "format": "bestaudio/best",
+        "impersonate": SOUNDCLOUD_IMPERSONATE,
     }) as ydl:
         _seed_soundcloud_client_id(ydl)
         info = ydl.extract_info(url, download=False)
@@ -236,7 +240,12 @@ class Music(commands.Cog):
             except asyncio.CancelledError:
                 raise
             except yt_dlp.utils.DownloadError as exc:
-                log.warning("SoundCloud 직접 재생 실패 guild=%s: %s", player.guild_id, exc)
+                log.warning(
+                    "SoundCloud 직접 재생 실패 guild=%s client_id_configured=%s: %s",
+                    player.guild_id,
+                    _has_soundcloud_client_id(),
+                    exc,
+                )
                 try:
                     await player.text_channel.send(
                         f"⚠️ **{track.title}**의 SoundCloud 정보를 가져오지 못했어요. "
