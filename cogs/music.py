@@ -7,6 +7,8 @@ import logging
 import os
 import re
 import shlex
+import shutil
+import tempfile
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -17,6 +19,26 @@ import yt_dlp
 from discord.ext import commands
 
 log = logging.getLogger(__name__)
+
+
+def _prepare_cookiefile() -> str | None:
+    """Copy Render's read-only secret file to writable ephemeral storage."""
+    secret_path = os.getenv("YOUTUBE_COOKIES_FILE")
+    if not secret_path:
+        return None
+    if not os.path.isfile(secret_path):
+        log.warning("YOUTUBE_COOKIES_FILE 경로에 파일이 없습니다: %s", secret_path)
+        return None
+    try:
+        fd, writable_path = tempfile.mkstemp(prefix="frenchtoast-youtube-cookies-", suffix=".txt")
+        os.close(fd)
+        shutil.copyfile(secret_path, writable_path)
+        os.chmod(writable_path, 0o600)
+        log.info("YouTube 쿠키 파일을 임시 쓰기 가능 경로에 준비했습니다.")
+        return writable_path
+    except OSError:
+        log.exception("YouTube 쿠키 파일을 임시 경로에 복사하지 못했습니다.")
+        return None
 
 
 class YtDlpLogger:
@@ -44,7 +66,7 @@ YDL_OPTIONS = {
     "verbose": True,
     # YouTube increasingly requires a signed-in session from hosted IPs.
     # Configure this as a secret file path in the deployment environment.
-    "cookiefile": os.getenv("YOUTUBE_COOKIES_FILE") or None,
+    "cookiefile": _prepare_cookiefile(),
     # Use the JavaScript challenge runtime installed by the deployment image.
     "js_runtimes": {"node": {}},
 }
