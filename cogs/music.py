@@ -20,13 +20,29 @@ from discord.ext import commands
 log = logging.getLogger(__name__)
 MAX_QUEUE = 50
 SEARCH_RESULTS = 5
-SOUNDCLOUD_IMPERSONATE = ImpersonateTarget("chrome", "136", "windows", "10")
+
+
+def _soundcloud_impersonate_target() -> ImpersonateTarget | None:
+    """Choose the newest Chrome fingerprint supported by the installed curl-cffi."""
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}) as ydl:
+        available = ydl._get_available_impersonate_targets()
+    chrome_targets = [
+        target
+        for target, _handler in available
+        if target.client == "chrome" and target.os in ("windows", "macos") and target.version
+    ]
+    if not chrome_targets:
+        return None
+    return max(chrome_targets, key=lambda target: float(target.version))
+
+
+SOUNDCLOUD_IMPERSONATE = _soundcloud_impersonate_target()
 YDL_OPTIONS = {
     "quiet": True,
     "no_warnings": True,
     "extract_flat": "in_playlist",
     "skip_download": True,
-    "impersonate": SOUNDCLOUD_IMPERSONATE,
+    **({"impersonate": SOUNDCLOUD_IMPERSONATE} if SOUNDCLOUD_IMPERSONATE else {}),
 }
 
 
@@ -103,7 +119,7 @@ def _extract_stream(url: str) -> dict:
         "no_warnings": True,
         "skip_download": True,
         "format": "bestaudio/best",
-        "impersonate": SOUNDCLOUD_IMPERSONATE,
+        **({"impersonate": SOUNDCLOUD_IMPERSONATE} if SOUNDCLOUD_IMPERSONATE else {}),
     }) as ydl:
         _seed_soundcloud_client_id(ydl)
         info = ydl.extract_info(url, download=False)
