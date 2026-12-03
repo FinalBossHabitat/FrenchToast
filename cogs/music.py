@@ -52,6 +52,7 @@ class Track:
     webpage_url: str
     duration: int | None
     requester: str
+    direct_audio: bool = False
 
 
 @dataclass
@@ -270,7 +271,7 @@ class Music(commands.Cog):
             player.elapsed_before_pause = 0
             player.done = asyncio.Event()
             try:
-                info = await asyncio.to_thread(_extract_stream, track.webpage_url)
+                info = {"url": track.webpage_url, "http_headers": {}} if track.direct_audio else await asyncio.to_thread(_extract_stream, track.webpage_url)
                 stream_host = urlparse(info["url"]).hostname or "unknown"
                 log.info(
                     "음원 스트림 추출 완료 guild=%s title=%r host=%s protocol=%s ext=%s",
@@ -402,16 +403,16 @@ class Music(commands.Cog):
         if not player.queue:
             player.current = None
 
-    @commands.command(name="참가", aliases=["join"])
+    @commands.command(name="입장", aliases=["참가", "join"])
     @commands.guild_only()
     async def join(self, ctx: commands.Context):
         player = self._player(ctx)
         if await self._ensure_voice(ctx, player):
-            await ctx.reply(f"🔊 {player.voice.channel.mention}에 참가했어요.", mention_author=False)
+            await ctx.reply(f"🔊 {player.voice.channel.mention}에 입장했어요.", mention_author=False)
 
     @commands.command(name="재생", aliases=["play"])
     @commands.guild_only()
-    async def play(self, ctx: commands.Context, *, query: str):
+    async def play(self, ctx: commands.Context, *, query: str = ""):
         log.info(
             "음악 재생 명령 수신 guild=%s user=%s query=%r",
             ctx.guild.id if ctx.guild else "unknown",
@@ -420,6 +421,29 @@ class Music(commands.Cog):
         )
         if not isinstance(ctx.author, discord.Member) or not ctx.author.voice:
             await ctx.reply("먼저 음성 채널에 들어가 주세요.", mention_author=False)
+            return
+        audio_attachment = next((attachment for attachment in ctx.message.attachments
+                                 if (attachment.content_type or "").startswith("audio/")
+                                 or (attachment.filename.rsplit(".", 1)[-1].lower() in {"mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac", "wma"})), None)
+        if audio_attachment:
+            player = self._player(ctx)
+            if not await self._ensure_voice(ctx, player):
+                return
+            try:
+                await self._enqueue(player, Track(
+                    title=audio_attachment.filename,
+                    webpage_url=audio_attachment.url,
+                    duration=None,
+                    requester=ctx.author.display_name,
+                    direct_audio=True,
+                ))
+            except commands.CommandError as exc:
+                await ctx.reply(str(exc), mention_author=False)
+                return
+            await ctx.reply(f"✅ **{audio_attachment.filename}**을(를) 재생 목록에 추가했어요.", mention_author=False)
+            return
+        if not query.strip():
+            await ctx.reply("검색어, SoundCloud 링크 또는 음악 파일을 첨부해 주세요.", mention_author=False)
             return
         if query.startswith(("http://", "https://")):
             host = (urlparse(query).hostname or "").lower()
