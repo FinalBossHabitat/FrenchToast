@@ -122,6 +122,29 @@ class _FFmpegLogSink:
             log.warning("FFmpeg: %s", message[:500])
 
 
+class _PCMActivityProbe(discord.AudioSource):
+    """Count non-silent PCM frames without retaining or logging audio data."""
+
+    def __init__(self, source: discord.AudioSource) -> None:
+        self.source = source
+        self.frames = 0
+        self.non_silent_frames = 0
+
+    def read(self) -> bytes:
+        frame = self.source.read()
+        if frame:
+            self.frames += 1
+            if any(frame):
+                self.non_silent_frames += 1
+        return frame
+
+    def is_opus(self) -> bool:
+        return self.source.is_opus()
+
+    def cleanup(self) -> None:
+        self.source.cleanup()
+
+
 def _track_from_info(info: dict, requester: str) -> Track | None:
     url = info.get("webpage_url") or info.get("original_url") or info.get("url")
     if not url:
@@ -274,7 +297,9 @@ class Music(commands.Cog):
                     options=audio_options,
                     stderr=_FFmpegLogSink(),
                 )
-                source = discord.PCMVolumeTransformer(ffmpeg_source, volume=0.7)
+                source = _PCMActivityProbe(
+                    discord.PCMVolumeTransformer(ffmpeg_source, volume=0.7)
+                )
                 loop = asyncio.get_running_loop()
                 done = player.done
 
@@ -289,9 +314,11 @@ class Music(commands.Cog):
                         )
                     else:
                         log.info(
-                            "Discord 음성 재생 종료 guild=%s title=%r",
+                            "Discord 음성 재생 종료 guild=%s title=%r pcm_frames=%d non_silent_frames=%d",
                             player.guild_id,
                             track.title,
+                            source.frames,
+                            source.non_silent_frames,
                         )
                     loop.call_soon_threadsafe(done.set)
 
