@@ -122,20 +122,19 @@ class _FFmpegLogSink:
             log.warning("FFmpeg: %s", message[:500])
 
 
-class _PCMActivityProbe(discord.AudioSource):
-    """Count non-silent PCM frames without retaining or logging audio data."""
+class _AudioFrameProbe(discord.AudioSource):
+    """Count encoded audio frames without retaining or logging audio data."""
 
     def __init__(self, source: discord.AudioSource) -> None:
         self.source = source
         self.frames = 0
-        self.non_silent_frames = 0
+        self.nonempty_frames = 0
 
     def read(self) -> bytes:
         frame = self.source.read()
         if frame:
             self.frames += 1
-            if any(frame):
-                self.non_silent_frames += 1
+            self.nonempty_frames += 1
         return frame
 
     def is_opus(self) -> bool:
@@ -288,18 +287,17 @@ class Music(commands.Cog):
                     before_options += f" -ss {start_position:.2f}"
                 if header_text:
                     before_options += f" -headers {shlex.quote(header_text)}"
-                audio_options = "-vn"
+                audio_filters = ["volume=0.7"]
                 if player.speed != 1.0:
-                    audio_options += f" -filter:a atempo={player.speed:g}"
-                ffmpeg_source = discord.FFmpegPCMAudio(
+                    audio_filters.append(f"atempo={player.speed:g}")
+                audio_options = f"-vn -filter:a {','.join(audio_filters)}"
+                ffmpeg_source = discord.FFmpegOpusAudio(
                     info["url"],
                     before_options=before_options,
                     options=audio_options,
                     stderr=_FFmpegLogSink(),
                 )
-                source = _PCMActivityProbe(
-                    discord.PCMVolumeTransformer(ffmpeg_source, volume=0.7)
-                )
+                source = _AudioFrameProbe(ffmpeg_source)
                 loop = asyncio.get_running_loop()
                 done = player.done
 
@@ -314,11 +312,11 @@ class Music(commands.Cog):
                         )
                     else:
                         log.info(
-                            "Discord 음성 재생 종료 guild=%s title=%r pcm_frames=%d non_silent_frames=%d",
+                            "Discord 음성 재생 종료 guild=%s title=%r audio_frames=%d nonempty_frames=%d",
                             player.guild_id,
                             track.title,
                             source.frames,
-                            source.non_silent_frames,
+                            source.nonempty_frames,
                         )
                     loop.call_soon_threadsafe(done.set)
 
@@ -339,12 +337,12 @@ class Music(commands.Cog):
                     except asyncio.TimeoutError:
                         voice = player.voice
                         log.info(
-                            "Discord 음성 재생 상태 guild=%s title=%r pcm_frames=%d "
-                            "non_silent_frames=%d connected=%s playing=%s paused=%s",
+                            "Discord 음성 재생 상태 guild=%s title=%r audio_frames=%d "
+                            "nonempty_frames=%d connected=%s playing=%s paused=%s",
                             player.guild_id,
                             track.title,
                             source.frames,
-                            source.non_silent_frames,
+                            source.nonempty_frames,
                             bool(voice and voice.is_connected()),
                             bool(voice and voice.is_playing()),
                             bool(voice and voice.is_paused()),
