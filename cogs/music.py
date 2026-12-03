@@ -333,7 +333,22 @@ class Music(commands.Cog):
                 await player.text_channel.send(
                     f"🎵 재생 중: **{track.title}** · {_format_duration(track.duration)} · {track.requester}"
                 )
-                await player.done.wait()
+                while not done.is_set():
+                    try:
+                        await asyncio.wait_for(done.wait(), timeout=10)
+                    except asyncio.TimeoutError:
+                        voice = player.voice
+                        log.info(
+                            "Discord 음성 재생 상태 guild=%s title=%r pcm_frames=%d "
+                            "non_silent_frames=%d connected=%s playing=%s paused=%s",
+                            player.guild_id,
+                            track.title,
+                            source.frames,
+                            source.non_silent_frames,
+                            bool(voice and voice.is_connected()),
+                            bool(voice and voice.is_playing()),
+                            bool(voice and voice.is_paused()),
+                        )
                 if player.playback_error:
                     raise RuntimeError(player.playback_error)
             except asyncio.CancelledError:
