@@ -18,6 +18,9 @@ from cogs.music import Music
 log = logging.getLogger(__name__)
 MAX_TEXT_LENGTH = 280
 MAX_PITCH = 5
+DEFAULT_RATE = 10
+MIN_RATE = -50
+MAX_RATE = 100
 VOICES = {
     "sunhi": ("ko-KR-SunHiNeural", "선희 · 여성"),
     "jimin": ("ko-KR-JiMinNeural", "지민 · 여성"),
@@ -30,7 +33,7 @@ VOICES = {
     "gookmin": ("ko-KR-GookMinNeural", "국민 · 남성"),
 }
 DEFAULT_VOICE = "sunhi"
-MIN_SYNTHESIS_INTERVAL = 1.0
+MIN_SYNTHESIS_INTERVAL = 0.5
 
 
 class _TemporaryPCMAudio(discord.FFmpegPCMAudio):
@@ -127,6 +130,31 @@ class TextToSpeech(commands.Cog):
             await self.bot.storage.update(ctx.guild.id, tts_users=users)
         await ctx.reply(f"🎚️ TTS 높낮이를 **{pitch:+d}**로 설정했어요.", mention_author=False)
 
+    @commands.command(name="tts속도")
+    @commands.guild_only()
+    async def set_rate(self, ctx: commands.Context, rate: int | None = None) -> None:
+        if rate is None:
+            users = await self._user_settings(ctx.guild.id)
+            prefs = users.get(str(ctx.author.id), {})
+            current = int(prefs.get("rate", DEFAULT_RATE))
+            await ctx.reply(
+                f"현재 말하기 속도는 **{current:+d}%**예요. 설정 범위: {MIN_RATE:+d}%~{MAX_RATE:+d}%\n"
+                "설정: `ㅍtts속도 15`",
+                mention_author=False,
+            )
+            return
+        if not MIN_RATE <= rate <= MAX_RATE:
+            await ctx.reply(f"말하기 속도는 {MIN_RATE}부터 +{MAX_RATE}까지 설정할 수 있어요.", mention_author=False)
+            return
+        users = await self._user_settings(ctx.guild.id)
+        lock = self._locks.setdefault(ctx.guild.id, asyncio.Lock())
+        async with lock:
+            prefs = dict(users.get(str(ctx.author.id), {}))
+            prefs["rate"] = rate
+            users[str(ctx.author.id)] = prefs
+            await self.bot.storage.update(ctx.guild.id, tts_users=users)
+        await ctx.reply(f"⏩ TTS 말하기 속도를 **{rate:+d}%**로 설정했어요.", mention_author=False)
+
     @commands.command(name="tts설정")
     @commands.guild_only()
     async def show_settings(self, ctx: commands.Context) -> None:
@@ -135,10 +163,11 @@ class TextToSpeech(commands.Cog):
         key = str(prefs.get("voice", DEFAULT_VOICE))
         voice_label = VOICES.get(key, VOICES[DEFAULT_VOICE])[1]
         pitch = int(prefs.get("pitch", 0))
+        rate = int(prefs.get("rate", DEFAULT_RATE))
         channel_id = await self._channel_id(ctx.guild.id)
         channel = ctx.guild.get_channel(channel_id) if channel_id else None
         await ctx.reply(
-            f"채널 TTS: {channel.mention if channel else '꺼짐'}\n내 목소리: **{voice_label}** · 높낮이 **{pitch:+d}**",
+            f"채널 TTS: {channel.mention if channel else '꺼짐'}\n내 목소리: **{voice_label}** · 높낮이 **{pitch:+d}** · 속도 **{rate:+d}%**",
             mention_author=False,
         )
 
@@ -178,6 +207,7 @@ class TextToSpeech(commands.Cog):
             voice_key = str(prefs.get("voice", DEFAULT_VOICE)).lower()
             voice = VOICES.get(voice_key, VOICES[DEFAULT_VOICE])[0]
             pitch_value = max(-MAX_PITCH, min(MAX_PITCH, int(prefs.get("pitch", 0))))
+            rate_value = max(MIN_RATE, min(MAX_RATE, int(prefs.get("rate", DEFAULT_RATE))))
             # Keep requests across all guilds from opening concurrently. The
             # service intermittently closes burst connections before audio.
             async with self._synthesis_lock:
@@ -196,6 +226,7 @@ class TextToSpeech(commands.Cog):
                             text,
                             candidate,
                             pitch=f"{pitch_value * 10:+d}Hz",
+                            rate=f"{rate_value:+d}%",
                             max_retries=retries,
                             retry_delay=1.0,
                         )
