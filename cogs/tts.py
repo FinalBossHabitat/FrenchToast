@@ -50,6 +50,9 @@ class TextToSpeech(commands.Cog):
         self._channel_cache: dict[int, int | None] = {}
         self._user_cache: dict[int, dict[str, dict[str, object]]] = {}
         self._locks: dict[int, asyncio.Lock] = {}
+        # Edge TTS is an unofficial shared endpoint. Sending a new websocket
+        # request for every chat message at once can trigger burst failures.
+        self._synthesis_lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
 
     async def _channel_id(self, guild_id: int) -> int | None:
@@ -172,15 +175,20 @@ class TextToSpeech(commands.Cog):
             voice_key = str(prefs.get("voice", DEFAULT_VOICE)).lower()
             voice = VOICES.get(voice_key, VOICES[DEFAULT_VOICE])[0]
             pitch_value = max(-MAX_PITCH, min(MAX_PITCH, int(prefs.get("pitch", 0))))
-            communicate = edge_tts.Communicate(
-                text,
-                voice,
-                pitch=f"{pitch_value * 10:+d}Hz",
-            )
-            audio = bytearray()
-            async for chunk in communicate.stream():
-                if chunk["type"] == "audio":
-                    audio.extend(chunk["data"])
+            # Keep requests across all guilds from opening concurrently. The
+            # service intermittently closes burst connections before audio.
+            async with self._synthesis_lock:
+                communicate = edge_tts.Communicate(
+                    text,
+                    voice,
+                    pitch=f"{pitch_value * 10:+d}Hz",
+                    max_retries=4,
+                    retry_delay=1.5,
+                )
+                audio = bytearray()
+                async for chunk in communicate.stream():
+                    if chunk["type"] == "audio":
+                        audio.extend(chunk["data"])
             if not audio:
                 log.warning("Edge TTS가 오디오를 반환하지 않았어요 guild=%s", message.guild.id)
                 return
@@ -201,8 +209,17 @@ class TextToSpeech(commands.Cog):
                 raise
         except asyncio.CancelledError:
             raise
-        except Exception:
-            log.exception("Edge TTS 음성 생성 또는 믹서 입력 실패 guild=%s user=%s", message.guild.id, message.author.id)
+        except Exception as exc:
+            # Avoid a traceback for every transient websocket close while
+            # retaining the failure type and configured voice for diagnosis.
+            log.warning(
+                "Edge TTS 생성/믹서 입력 실패 guild=%s user=%s voice=%s error=%s",
+                message.guild.id,
+                message.author.id,
+                voice if "voice" in locals() else "unknown",
+                type(exc).__name__,
+                exc_info=log.isEnabledFor(logging.DEBUG),
+            )
 
     async def cog_unload(self) -> None:
         for task in self._tasks:
