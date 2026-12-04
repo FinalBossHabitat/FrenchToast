@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
-import os
-import tempfile
 
 import discord
 import edge_tts
+from edge_tts import communicate as edge_communicate
 from edge_tts.exceptions import ConnectionClosedBeforeAudio
 from discord.ext import commands
 
@@ -33,20 +33,50 @@ VOICES = {
     "gookmin": ("ko-KR-GookMinNeural", "국민 · 남성"),
 }
 DEFAULT_VOICE = "sunhi"
-MIN_SYNTHESIS_INTERVAL = 0.5
+EMOTIONS = {"기본": None, "슬픔": "sad"}
+
+# edge-tts currently has no public express-as option. Keep the small SSML
+# adaptation scoped to the current async task so parallel requests don't leak
+# emotion settings into one another.
+_EDGE_STYLE: contextvars.ContextVar[str | None] = contextvars.ContextVar("edge_tts_style", default=None)
+_base_mkssml = edge_communicate.mkssml
 
 
-class _TemporaryPCMAudio(discord.FFmpegPCMAudio):
-    def __init__(self, path: str) -> None:
-        self.path = path
-        super().__init__(path, before_options="-nostdin -loglevel error")
+def _mkssml_with_style(config, text) -> str:
+    ssml = _base_mkssml(config, text)
+    style = _EDGE_STYLE.get()
+    if style:
+        ssml = ssml.replace(
+            "xmlns='http://www.w3.org/2001/10/synthesis'",
+            "xmlns='http://www.w3.org/2001/10/synthesis' "
+            "xmlns:mstts='https://www.w3.org/2001/mstts'",
+            1,
+        )
+        ssml = ssml.replace("<prosody ", f"<mstts:express-as style='{style}'><prosody ", 1)
+        ssml = ssml.replace("</prosody></voice>", "</prosody></mstts:express-as></voice>", 1)
+    return ssml
 
-    def cleanup(self) -> None:
-        super().cleanup()
-        try:
-            os.unlink(self.path)
-        except FileNotFoundError:
-            pass
+
+edge_communicate.mkssml = _mkssml_with_style
+
+
+class _StreamingPCMAudio(discord.FFmpegPCMAudio):
+    """Decode incrementally supplied MP3 bytes from FFmpeg's stdin pipe."""
+
+    def __init__(self) -> None:
+        super().__init__("pipe:0", before_options="-nostdin -loglevel error", pipe=True)
+        if self._process.stdin is None:
+            self.cleanup()
+            raise RuntimeError("FFmpeg 입력 파이프를 열지 못했어요.")
+        self._input = self._process.stdin
+
+    def write(self, data: bytes) -> None:
+        self._input.write(data)
+        self._input.flush()
+
+    def finish_input(self) -> None:
+        if not self._input.closed:
+            self._input.close()
 
 
 class TextToSpeech(commands.Cog):
@@ -55,10 +85,9 @@ class TextToSpeech(commands.Cog):
         self._channel_cache: dict[int, int | None] = {}
         self._user_cache: dict[int, dict[str, dict[str, object]]] = {}
         self._locks: dict[int, asyncio.Lock] = {}
-        # Edge TTS is an unofficial shared endpoint. Sending a new websocket
-        # request for every chat message at once can trigger burst failures.
-        self._synthesis_lock = asyncio.Lock()
-        self._last_synthesis_started = 0.0
+        # Bound concurrent requests without making every guild wait for the
+        # previous message's entire synthesis to finish.
+        self._synthesis_semaphore = asyncio.Semaphore(3)
         self._tasks: set[asyncio.Task] = set()
 
     async def _channel_id(self, guild_id: int) -> int | None:
@@ -155,6 +184,22 @@ class TextToSpeech(commands.Cog):
             await self.bot.storage.update(ctx.guild.id, tts_users=users)
         await ctx.reply(f"⏩ TTS 말하기 속도를 **{rate:+d}%**로 설정했어요.", mention_author=False)
 
+    @commands.command(name="tts감정")
+    @commands.guild_only()
+    async def set_emotion(self, ctx: commands.Context, emotion: str = "") -> None:
+        if emotion not in EMOTIONS:
+            await ctx.reply("사용법: `ㅍtts감정 기본` 또는 `ㅍtts감정 슬픔` (슬픔은 인준 음성)", mention_author=False)
+            return
+        users = await self._user_settings(ctx.guild.id)
+        lock = self._locks.setdefault(ctx.guild.id, asyncio.Lock())
+        async with lock:
+            prefs = dict(users.get(str(ctx.author.id), {}))
+            prefs["emotion"] = emotion
+            users[str(ctx.author.id)] = prefs
+            await self.bot.storage.update(ctx.guild.id, tts_users=users)
+        description = "기본" if emotion == "기본" else "슬픔 · 인준 음성"
+        await ctx.reply(f"🎭 TTS 감정을 **{description}**으로 설정했어요.", mention_author=False)
+
     @commands.command(name="tts설정")
     @commands.guild_only()
     async def show_settings(self, ctx: commands.Context) -> None:
@@ -164,10 +209,11 @@ class TextToSpeech(commands.Cog):
         voice_label = VOICES.get(key, VOICES[DEFAULT_VOICE])[1]
         pitch = int(prefs.get("pitch", 0))
         rate = int(prefs.get("rate", DEFAULT_RATE))
+        emotion = str(prefs.get("emotion", "기본"))
         channel_id = await self._channel_id(ctx.guild.id)
         channel = ctx.guild.get_channel(channel_id) if channel_id else None
         await ctx.reply(
-            f"채널 TTS: {channel.mention if channel else '꺼짐'}\n내 목소리: **{voice_label}** · 높낮이 **{pitch:+d}** · 속도 **{rate:+d}%**",
+            f"채널 TTS: {channel.mention if channel else '꺼짐'}\n내 목소리: **{voice_label}** · 높낮이 **{pitch:+d}** · 속도 **{rate:+d}%** · 감정 **{emotion}**",
             mention_author=False,
         )
 
@@ -206,83 +252,66 @@ class TextToSpeech(commands.Cog):
             prefs = users.get(str(message.author.id), {})
             voice_key = str(prefs.get("voice", DEFAULT_VOICE)).lower()
             voice = VOICES.get(voice_key, VOICES[DEFAULT_VOICE])[0]
+            emotion = str(prefs.get("emotion", "기본"))
+            style = EMOTIONS.get(emotion)
+            if style:
+                # InJoon is the Korean standard voice with documented style support.
+                voice = VOICES["injoon"][0]
             pitch_value = max(-MAX_PITCH, min(MAX_PITCH, int(prefs.get("pitch", 0))))
             rate_value = max(MIN_RATE, min(MAX_RATE, int(prefs.get("rate", DEFAULT_RATE))))
-            # Keep requests across all guilds from opening concurrently. The
-            # service intermittently closes burst connections before audio.
-            async with self._synthesis_lock:
-                loop = asyncio.get_running_loop()
-                wait_for_slot = MIN_SYNTHESIS_INTERVAL - (loop.time() - self._last_synthesis_started)
-                if wait_for_slot > 0:
-                    await asyncio.sleep(wait_for_slot)
-                self._last_synthesis_started = loop.time()
-                fallback_voice = VOICES[DEFAULT_VOICE][0]
-                if voice == fallback_voice:
-                    fallback_voice = VOICES["injoon"][0]
-                audio = bytearray()
-                for candidate, retries in ((voice, 2), (fallback_voice, 1)):
+            if not player.voice or not player.voice.is_connected() or not isinstance(player.mixer, AudioMixer):
+                return
+            loop = asyncio.get_running_loop()
+            source = None
+            total_bytes = 0
+            fallback_voice = VOICES[DEFAULT_VOICE][0] if voice != VOICES[DEFAULT_VOICE][0] else VOICES["injoon"][0]
+            async with self._synthesis_semaphore:
+                for candidate in (voice, fallback_voice) if style is None else (voice,):
+                    style_token = _EDGE_STYLE.set(style)
                     try:
                         communicate = edge_tts.Communicate(
                             text,
                             candidate,
                             pitch=f"{pitch_value * 10:+d}Hz",
                             rate=f"{rate_value:+d}%",
-                            max_retries=retries,
-                            retry_delay=1.0,
+                            max_retries=2,
+                            retry_delay=0.5,
                         )
-                        candidate_audio = bytearray()
                         async for chunk in communicate.stream():
-                            if chunk["type"] == "audio":
-                                candidate_audio.extend(chunk["data"])
+                            if chunk["type"] != "audio":
+                                continue
+                            if source is None:
+                                source = _StreamingPCMAudio()
+                                player.mixer.add(source, loop)
+                                if not player.voice.is_playing() and not player.voice.is_paused():
+                                    player.voice.play(player.mixer)
+                            await asyncio.to_thread(source.write, chunk["data"])
+                            total_bytes += len(chunk["data"])
+                        break
                     except ConnectionClosedBeforeAudio:
-                        if candidate == fallback_voice:
+                        if source is not None or candidate == fallback_voice or style is not None:
                             raise
-                        log.warning(
-                            "Edge TTS 기본 음성 연결 실패, 대체 음성 재시도 guild=%s voice=%s fallback=%s",
-                            message.guild.id,
-                            candidate,
-                            fallback_voice,
-                        )
-                        continue
-                    audio = candidate_audio
-                    if candidate != voice:
-                        log.info(
-                            "Edge TTS 대체 음성 사용 guild=%s requested=%s used=%s",
-                            message.guild.id,
-                            voice,
-                            candidate,
-                        )
-                    break
-            if not audio:
+                        log.warning("Edge TTS 음성 연결 실패, 대체 음성 재시도 guild=%s voice=%s", message.guild.id, candidate)
+                    finally:
+                        _EDGE_STYLE.reset(style_token)
+            if source is None:
                 log.warning("Edge TTS가 오디오를 반환하지 않았어요 guild=%s", message.guild.id)
                 return
-
-            if not player.voice or not player.voice.is_connected() or not isinstance(player.mixer, AudioMixer):
-                return
-            with tempfile.NamedTemporaryFile(prefix="frenchtoast-tts-", suffix=".mp3", delete=False) as tmp:
-                tmp.write(audio)
-                path = tmp.name
-            try:
-                source = _TemporaryPCMAudio(path)
-                player.mixer.add(source, asyncio.get_running_loop())
-                if not player.voice.is_playing() and not player.voice.is_paused():
-                    player.voice.play(player.mixer)
-                log.info(
-                    "Edge TTS 오디오 믹서 입력 완료 guild=%s user=%s bytes=%d voice_playing=%s",
-                    message.guild.id,
-                    message.author.id,
-                    len(audio),
-                    player.voice.is_playing(),
-                )
-            except Exception:
-                try:
-                    os.unlink(path)
-                except FileNotFoundError:
-                    pass
-                raise
+            await asyncio.to_thread(source.finish_input)
+            log.info(
+                "Edge TTS 스트리밍 완료 guild=%s user=%s bytes=%d voice_playing=%s",
+                message.guild.id,
+                message.author.id,
+                total_bytes,
+                player.voice.is_playing(),
+            )
         except asyncio.CancelledError:
+            if "source" in locals() and source is not None:
+                source.cleanup()
             raise
         except Exception as exc:
+            if "source" in locals() and source is not None:
+                source.cleanup()
             # Avoid a traceback for every transient websocket close while
             # retaining the failure type and configured voice for diagnosis.
             log.warning(
