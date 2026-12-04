@@ -9,6 +9,7 @@ import tempfile
 
 import discord
 import edge_tts
+from edge_tts.exceptions import ConnectionClosedBeforeAudio
 from discord.ext import commands
 
 from cogs.audio_mixer import AudioMixer
@@ -185,17 +186,42 @@ class TextToSpeech(commands.Cog):
                 if wait_for_slot > 0:
                     await asyncio.sleep(wait_for_slot)
                 self._last_synthesis_started = loop.time()
-                communicate = edge_tts.Communicate(
-                    text,
-                    voice,
-                    pitch=f"{pitch_value * 10:+d}Hz",
-                    max_retries=4,
-                    retry_delay=1.5,
-                )
+                fallback_voice = VOICES[DEFAULT_VOICE][0]
+                if voice == fallback_voice:
+                    fallback_voice = VOICES["injoon"][0]
                 audio = bytearray()
-                async for chunk in communicate.stream():
-                    if chunk["type"] == "audio":
-                        audio.extend(chunk["data"])
+                for candidate, retries in ((voice, 2), (fallback_voice, 1)):
+                    try:
+                        communicate = edge_tts.Communicate(
+                            text,
+                            candidate,
+                            pitch=f"{pitch_value * 10:+d}Hz",
+                            max_retries=retries,
+                            retry_delay=1.0,
+                        )
+                        candidate_audio = bytearray()
+                        async for chunk in communicate.stream():
+                            if chunk["type"] == "audio":
+                                candidate_audio.extend(chunk["data"])
+                    except ConnectionClosedBeforeAudio:
+                        if candidate == fallback_voice:
+                            raise
+                        log.warning(
+                            "Edge TTS 기본 음성 연결 실패, 대체 음성 재시도 guild=%s voice=%s fallback=%s",
+                            message.guild.id,
+                            candidate,
+                            fallback_voice,
+                        )
+                        continue
+                    audio = candidate_audio
+                    if candidate != voice:
+                        log.info(
+                            "Edge TTS 대체 음성 사용 guild=%s requested=%s used=%s",
+                            message.guild.id,
+                            voice,
+                            candidate,
+                        )
+                    break
             if not audio:
                 log.warning("Edge TTS가 오디오를 반환하지 않았어요 guild=%s", message.guild.id)
                 return
@@ -208,6 +234,15 @@ class TextToSpeech(commands.Cog):
             try:
                 source = _TemporaryPCMAudio(path)
                 player.mixer.add(source, asyncio.get_running_loop())
+                if not player.voice.is_playing() and not player.voice.is_paused():
+                    player.voice.play(player.mixer)
+                log.info(
+                    "Edge TTS 오디오 믹서 입력 완료 guild=%s user=%s bytes=%d voice_playing=%s",
+                    message.guild.id,
+                    message.author.id,
+                    len(audio),
+                    player.voice.is_playing(),
+                )
             except Exception:
                 try:
                     os.unlink(path)
