@@ -11,6 +11,7 @@ import unicodedata
 
 import discord
 import edge_tts
+from discord import app_commands
 from discord.ext import commands
 
 from cogs.audio_mixer import AudioMixer, MixerLayer
@@ -85,6 +86,86 @@ class TextToSpeech(commands.Cog):
         self._active_layers: dict[int, MixerLayer] = {}
         self._active_tasks: dict[int, asyncio.Task] = {}
         self._muted_cache: dict[int, set[int]] = {}
+        self.slash_group = app_commands.Group(name="tts", description="채팅 TTS 설정과 재생 제어")
+        self.slash_group.add_command(app_commands.Command(name="on", description="현재 채널에서 TTS 켜기", callback=self._slash_tts_on))
+        self.slash_group.add_command(app_commands.Command(name="off", description="현재 채널에서 TTS 끄기", callback=self._slash_tts_off))
+        self.slash_group.add_command(app_commands.Command(name="skip", description="현재 TTS 건너뛰기", callback=self._slash_tts_skip))
+        self.slash_group.add_command(app_commands.Command(name="speed", description="내 TTS 속도 설정", callback=self._slash_tts_speed))
+        self.slash_group.add_command(app_commands.Command(name="settings", description="내 TTS 설정 확인", callback=self._slash_tts_settings))
+        self.slash_group.add_command(app_commands.Command(name="mute", description="사용자의 TTS 읽기 뮤트", callback=self._slash_tts_mute))
+        self.slash_group.add_command(app_commands.Command(name="unmute", description="사용자의 TTS 읽기 뮤트 해제", callback=self._slash_tts_unmute))
+
+    async def cog_load(self) -> None:
+        self.bot.tree.add_command(self.slash_group)
+
+    async def _slash_tts_on(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None or interaction.channel is None:
+            await interaction.response.send_message("이 명령어는 서버에서만 쓸 수 있어요.", ephemeral=True)
+            return
+        self._channel_cache[interaction.guild.id] = interaction.channel.id
+        await self.bot.storage.update(interaction.guild.id, tts_channel=interaction.channel.id)
+        await interaction.response.send_message(f"🔊 {interaction.channel.mention} 채팅을 음성 채널에서 읽을게요.")
+
+    async def _slash_tts_off(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("이 명령어는 서버에서만 쓸 수 있어요.", ephemeral=True)
+            return
+        self._channel_cache[interaction.guild.id] = None
+        await self.bot.storage.update(interaction.guild.id, tts_channel=None)
+        await interaction.response.send_message("🔇 채팅 TTS를 껐어요.")
+
+    async def _slash_tts_skip(self, interaction: discord.Interaction) -> None:
+        await self._skip_tts(interaction.guild, interaction)
+
+    async def _slash_tts_speed(self, interaction: discord.Interaction, rate: app_commands.Range[int, MIN_RATE, MAX_RATE]) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("이 명령어는 서버에서만 쓸 수 있어요.", ephemeral=True)
+            return
+        users = await self._user_settings(interaction.guild.id)
+        lock = self._locks.setdefault(interaction.guild.id, asyncio.Lock())
+        async with lock:
+            prefs = dict(users.get(str(interaction.user.id), {}))
+            prefs["rate"] = rate
+            users[str(interaction.user.id)] = prefs
+            await self.bot.storage.update(interaction.guild.id, tts_users=users)
+        await interaction.response.send_message(f"⏩ TTS 말하기 속도를 **{rate:+d}%**로 설정했어요.", ephemeral=True)
+
+    async def _slash_tts_settings(self, interaction: discord.Interaction) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("이 명령어는 서버에서만 쓸 수 있어요.", ephemeral=True)
+            return
+        users = await self._user_settings(interaction.guild.id)
+        prefs = users.get(str(interaction.user.id), {})
+        rate = int(prefs.get("rate", DEFAULT_RATE))
+        channel_id = await self._channel_id(interaction.guild.id)
+        channel = interaction.guild.get_channel(channel_id) if channel_id else None
+        await interaction.response.send_message(
+            f"채널 TTS: {channel.mention if channel else '꺼짐'}\n목소리: 기본 · 속도 **{rate:+d}%**",
+            ephemeral=True,
+        )
+
+    async def _slash_tts_mute(self, interaction: discord.Interaction, member: discord.Member) -> None:
+        await self._slash_set_muted(interaction, member, True)
+
+    async def _slash_tts_unmute(self, interaction: discord.Interaction, member: discord.Member) -> None:
+        await self._slash_set_muted(interaction, member, False)
+
+    async def _slash_set_muted(self, interaction: discord.Interaction, member: discord.Member, muted_now: bool) -> None:
+        if interaction.guild is None:
+            await interaction.response.send_message("이 명령어는 서버에서만 쓸 수 있어요.", ephemeral=True)
+            return
+        if not isinstance(interaction.user, discord.Member) or not interaction.user.guild_permissions.manage_guild:
+            await interaction.response.send_message("❌ 이 명령어는 서버 관리 권한이 필요해요.", ephemeral=True)
+            return
+        muted = await self._muted_users(interaction.guild.id)
+        if muted_now:
+            muted.add(member.id)
+            message = f"🔇 {member.display_name}님의 채팅은 TTS로 읽지 않을게요."
+        else:
+            muted.discard(member.id)
+            message = f"🔊 {member.display_name}님의 TTS 뮤트를 해제했어요."
+        await self.bot.storage.update(interaction.guild.id, tts_muted_users=sorted(muted))
+        await interaction.response.send_message(message, ephemeral=True)
 
     async def _muted_users(self, guild_id: int) -> set[int]:
         if guild_id not in self._muted_cache:
@@ -143,21 +224,36 @@ class TextToSpeech(commands.Cog):
             await self.bot.storage.update(ctx.guild.id, tts_channel=None)
             await ctx.reply("🔇 채팅 TTS를 껐어요.", mention_author=False)
 
-    @commands.command(name="tt스킵", aliases=["ttskip"])
+    @commands.command(name="tts스킵", aliases=["tt스킵", "ttskip"])
     @commands.guild_only()
     async def skip_tts(self, ctx: commands.Context) -> None:
-        layer = self._active_layers.get(ctx.guild.id)
+        await self._skip_tts(ctx.guild, ctx)
+
+    async def _skip_tts(self, guild: discord.Guild | None, responder) -> None:
+        if guild is None:
+            if isinstance(responder, discord.Interaction):
+                await responder.response.send_message("이 명령어는 서버에서만 쓸 수 있어요.", ephemeral=True)
+            else:
+                await responder.reply("이 명령어는 서버에서만 쓸 수 있어요.", mention_author=False)
+            return
+        layer = self._active_layers.get(guild.id)
         if layer:
-            task = self._active_tasks.get(ctx.guild.id)
+            task = self._active_tasks.get(guild.id)
             if task and task is not asyncio.current_task():
                 task.cancel()
-            player = await self._get_music_player(ctx.guild.id)
+            player = await self._get_music_player(guild.id)
             if player and isinstance(player.mixer, AudioMixer):
                 player.mixer.remove(layer)
-            self._active_layers.pop(ctx.guild.id, None)
-            await ctx.reply("⏭️ 현재 TTS를 건너뛰었어요.", mention_author=False)
+            self._active_layers.pop(guild.id, None)
+            if isinstance(responder, discord.Interaction):
+                await responder.response.send_message("⏭️ 현재 TTS를 건너뛰었어요.", ephemeral=True)
+            else:
+                await responder.reply("⏭️ 현재 TTS를 건너뛰었어요.", mention_author=False)
         else:
-            await ctx.reply("건너뛸 TTS가 없어요.", mention_author=False)
+            if isinstance(responder, discord.Interaction):
+                await responder.response.send_message("건너뛸 TTS가 없어요.", ephemeral=True)
+            else:
+                await responder.reply("건너뛸 TTS가 없어요.", mention_author=False)
 
     @commands.command(name="tts뮤트")
     @commands.guild_only()
@@ -320,6 +416,7 @@ class TextToSpeech(commands.Cog):
                 self._active_tasks.pop(guild_id, None)
 
     async def cog_unload(self) -> None:
+        self.bot.tree.remove_command(self.slash_group.name, type=self.slash_group.type)
         for task in self._tasks:
             task.cancel()
 

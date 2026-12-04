@@ -52,6 +52,8 @@ class FrenchToast(commands.Bot):
         for ext in ("cogs.welcome", "cogs.gif", "cogs.general", "cogs.games", "cogs.music", "cogs.tts", "cogs.moderation", "cogs.logging_cog", "cogs.hanyeong", "cogs.rolemenu"):
             await self.load_extension(ext)
             log.info("확장 로드: %s", ext)
+        synced = await self.tree.sync()
+        log.info("슬래시 명령어 동기화: %d개", len(synced))
 
     async def on_ready(self) -> None:
         log.info("로그인 완료: %s (ID %s) / 서버 %d개", self.user, self.user.id, len(self.guilds))

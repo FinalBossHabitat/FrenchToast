@@ -23,10 +23,11 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render 배포 지원
 | `ㅍ입장` / `ㅍ재생 <검색어 또는 SoundCloud 링크>` | 음성 채널 입장 및 SoundCloud 음악 재생 (검색 결과는 드롭다운에서 선택, 음악 파일 첨부 재생 지원) | 누구나 |
 | `ㅍ일시정지` / `ㅍ계속` / `ㅍ배속 <0.5~2>` / `ㅍ스킵` | 재생 제어 | 누구나 |
 | `ㅍ반복 [끄기\|곡\|목록]` / `ㅍ목록` / `ㅍ퇴장` | 반복 설정, 재생 목록 확인, 음성 채널 퇴장 | 누구나 |
-| `ㅍtts 켜기` / `ㅍtts 끄기` | 현재 텍스트 채널의 채팅을 음성 채널에서 TTS로 읽기 | 누구나 |
-| `ㅍtt스킵` | 현재 TTS 말하기 건너뛰기 | 누구나 |
-| `ㅍtts속도 [-50~+100]` / `ㅍtts설정` | 사용자별 말하기 속도 설정·확인 (기본 속도 +25%) | 누구나 |
-| `ㅍtts뮤트 @유저` / `ㅍtts뮤트해제 @유저` | 지정한 사용자의 TTS 읽기를 뮤트·해제 | 서버 관리 |
+| `/tts on` / `/tts off` | 현재 텍스트 채널의 채팅을 음성 채널에서 TTS로 읽기 | 누구나 |
+| `/tts skip` | 현재 TTS 말하기 건너뛰기 | 누구나 |
+| `/tts speed` / `/tts settings` | 사용자별 말하기 속도 설정·확인 (기본 속도 +25%) | 누구나 |
+| `/tts mute @유저` / `/tts unmute @유저` | 지정한 사용자의 TTS 읽기를 뮤트·해제 | 서버 관리 |
+| `ㅍtts 켜기` / `ㅍtts 끄기` / `ㅍtts스킵` | 접두사 방식도 계속 사용 가능 (`ㅍtt스킵`, `ㅍttskip`도 호환) | 누구나 |
 | `ㅍ도움` / `ㅍ핑` | 도움말 / 지연시간 | 누구나 |
 
 **`ㅍ움짤` 입력 방법**: 이미지 첨부, 이미지 URL, 커스텀 이모지, 또는 이미지가 있는 메시지에 답장하면서 `ㅍ움짤`.
@@ -45,11 +46,11 @@ Python(discord.py) 디스코드 봇 · 접두사 `ㅍ` · Render 배포 지원
 3. 같은 Bot 탭의 **Privileged Gateway Intents** 에서 아래 두 개 **반드시 켜기**
    - `SERVER MEMBERS INTENT` (입장/퇴장 감지)
    - `MESSAGE CONTENT INTENT` (`ㅍ` 명령어 인식)
-4. **OAuth2 → URL Generator**: scope `bot`, 권한 `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `View Channels`, `Connect`, `Speak`, `Manage Messages` → 생성된 URL 로 서버에 초대. `Manage Messages`는 끝말잇기 입력 메시지를 지우는 데 필요합니다.
+4. **OAuth2 → URL Generator**: scope `bot`, `applications.commands`, 권한 `Send Messages`, `Embed Links`, `Attach Files`, `Read Message History`, `View Channels`, `Connect`, `Speak`, `Manage Messages` → 생성된 URL 로 서버에 초대. `Manage Messages`는 끝말잇기 입력 메시지를 지우는 데 필요합니다.
 
 음악 기능은 `yt-dlp`로 SoundCloud 음원을 찾고 FFmpeg와 Discord 음성 연결로 직접 재생합니다. 별도 Lavalink 서비스는 필요하지 않습니다. `ㅍ재생 <검색어>` 또는 SoundCloud 링크를 사용하세요. SoundCloud에서 재생 가능한 공개 트랙만 재생됩니다.
 
-TTS는 Edge TTS의 고정된 한국어 기본 음성을 사용하며 API 키 설정은 필요하지 않습니다. 인터넷 연결로 온라인 음성 합성을 이용합니다. TTS를 켠 텍스트 채널에서 봇과 같은 음성 채널에 있는 사용자의 일반 채팅을 읽습니다. 사용자별 말하기 속도는 `ㅍtts속도`로 조절할 수 있고 기본값은 +25%입니다. 이모지는 이름으로 읽으며, `ㅍtt스킵`은 현재 TTS만 건너뜁니다. 서버 관리 권한이 있는 사용자는 `ㅍtts뮤트 @유저`와 `ㅍtts뮤트해제 @유저`로 사용자별 읽기를 제어할 수 있습니다. 음악과 TTS는 FFmpeg 기반 PCM 믹서로 함께 재생됩니다. Edge TTS 서비스 정책이나 가용성 변경에 따라 동작이 달라질 수 있습니다.
+TTS는 Edge TTS의 고정된 한국어 기본 음성을 사용하며 API 키 설정은 필요하지 않습니다. 인터넷 연결로 온라인 음성 합성을 이용합니다. TTS를 켠 텍스트 채널에서 봇과 같은 음성 채널에 있는 사용자의 일반 채팅을 읽습니다. `/tts speed`로 사용자별 말하기 속도를 조절할 수 있고 기본값은 +25%입니다. 이모지는 이름으로 읽으며, `/tts skip`은 현재 TTS만 건너뜁니다. 서버 관리 권한이 있는 사용자는 `/tts mute`와 `/tts unmute`로 사용자별 읽기를 제어할 수 있습니다. `ㅍtts 켜기`와 같은 접두사 명령도 지원하며, 스킵 명령은 `ㅍtts스킵`으로 표기를 통일했습니다. 음악과 TTS는 FFmpeg 기반 PCM 믹서로 함께 재생됩니다. Edge TTS 서비스 정책이나 가용성 변경에 따라 동작이 달라질 수 있습니다.
 
 Render에서 SoundCloud 검색에 HTTP 403이 발생하면 서비스 환경 변수 `SOUNDCLOUD_CLIENT_ID`에 SoundCloud 웹 플레이어의 공개 client ID(영문·숫자 32자)를 설정하세요. yt-dlp가 SoundCloud 홈페이지에서 이 값을 자동으로 가져오는데, Render 서버 요청이 차단되는 경우 환경 변수 값을 캐시에 넣어 홈페이지 요청을 건너뜁니다.
 
