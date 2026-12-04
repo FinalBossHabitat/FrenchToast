@@ -29,6 +29,7 @@ VOICES = {
     "gookmin": ("ko-KR-GookMinNeural", "국민 · 남성"),
 }
 DEFAULT_VOICE = "sunhi"
+MIN_SYNTHESIS_INTERVAL = 1.0
 
 
 class _TemporaryPCMAudio(discord.FFmpegPCMAudio):
@@ -53,6 +54,7 @@ class TextToSpeech(commands.Cog):
         # Edge TTS is an unofficial shared endpoint. Sending a new websocket
         # request for every chat message at once can trigger burst failures.
         self._synthesis_lock = asyncio.Lock()
+        self._last_synthesis_started = 0.0
         self._tasks: set[asyncio.Task] = set()
 
     async def _channel_id(self, guild_id: int) -> int | None:
@@ -178,6 +180,11 @@ class TextToSpeech(commands.Cog):
             # Keep requests across all guilds from opening concurrently. The
             # service intermittently closes burst connections before audio.
             async with self._synthesis_lock:
+                loop = asyncio.get_running_loop()
+                wait_for_slot = MIN_SYNTHESIS_INTERVAL - (loop.time() - self._last_synthesis_started)
+                if wait_for_slot > 0:
+                    await asyncio.sleep(wait_for_slot)
+                self._last_synthesis_started = loop.time()
                 communicate = edge_tts.Communicate(
                     text,
                     voice,
@@ -213,11 +220,12 @@ class TextToSpeech(commands.Cog):
             # Avoid a traceback for every transient websocket close while
             # retaining the failure type and configured voice for diagnosis.
             log.warning(
-                "Edge TTS 생성/믹서 입력 실패 guild=%s user=%s voice=%s error=%s",
+                "Edge TTS 생성/믹서 입력 실패 guild=%s user=%s voice=%s error=%s detail=%s",
                 message.guild.id,
                 message.author.id,
                 voice if "voice" in locals() else "unknown",
                 type(exc).__name__,
+                str(exc),
                 exc_info=log.isEnabledFor(logging.DEBUG),
             )
 
