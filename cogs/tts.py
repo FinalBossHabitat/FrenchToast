@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import io
 import logging
 
 import discord
@@ -64,7 +65,11 @@ class _StreamingPCMAudio(discord.FFmpegPCMAudio):
     """Decode incrementally supplied MP3 bytes from FFmpeg's stdin pipe."""
 
     def __init__(self) -> None:
-        super().__init__("pipe:0", before_options="-nostdin -loglevel error", pipe=True)
+        # discord.py rejects string sources with ``pipe=True`` because the
+        # source would otherwise compete with FFmpeg's stdin. A file-like
+        # placeholder selects its stdin input mode; FFmpegPCMAudio then opens
+        # its own stdin pipe for our streamed MP3 chunks.
+        super().__init__(io.BytesIO(), before_options="-nostdin -loglevel error", pipe=True)
         if self._process.stdin is None:
             self.cleanup()
             raise RuntimeError("FFmpeg 입력 파이프를 열지 못했어요.")
