@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import io
 import logging
+import queue
+import threading
 
 import discord
 import edge_tts
@@ -65,23 +66,46 @@ class _StreamingPCMAudio(discord.FFmpegPCMAudio):
     """Decode incrementally supplied MP3 bytes from FFmpeg's stdin pipe."""
 
     def __init__(self) -> None:
-        # discord.py rejects string sources with ``pipe=True`` because the
-        # source would otherwise compete with FFmpeg's stdin. A file-like
-        # placeholder selects its stdin input mode; FFmpegPCMAudio then opens
-        # its own stdin pipe for our streamed MP3 chunks.
-        super().__init__(io.BytesIO(), before_options="-nostdin -loglevel error", pipe=True)
+        self._chunks: queue.Queue[bytes | None] = queue.Queue()
+        self._input = _QueuedMP3Input(self._chunks)
+        self._input_finished = threading.Event()
+        self._state_lock = threading.Lock()
+        self._cleanup_lock = threading.Lock()
+        self._cleaned = False
+        super().__init__(self._input, before_options="-nostdin -loglevel error", pipe=True)
         if self._process.stdin is None:
             self.cleanup()
             raise RuntimeError("FFmpeg 입력 파이프를 열지 못했어요.")
-        self._input = self._process.stdin
 
     def write(self, data: bytes) -> None:
-        self._input.write(data)
-        self._input.flush()
+        with self._state_lock:
+            if not self._input_finished.is_set():
+                self._chunks.put(data)
 
     def finish_input(self) -> None:
-        if not self._input.closed:
-            self._input.close()
+        with self._state_lock:
+            if not self._input_finished.is_set():
+                self._input_finished.set()
+                self._chunks.put(None)
+
+    def cleanup(self) -> None:
+        with self._cleanup_lock:
+            if self._cleaned:
+                return
+            self._cleaned = True
+            self.finish_input()
+            super().cleanup()
+
+
+class _QueuedMP3Input:
+    """File-like input consumed by discord.py's FFmpeg stdin writer thread."""
+
+    def __init__(self, chunks: queue.Queue[bytes | None]) -> None:
+        self._chunks = chunks
+
+    def read(self, _size: int = -1) -> bytes:
+        chunk = self._chunks.get()
+        return chunk or b""
 
 
 class TextToSpeech(commands.Cog):
