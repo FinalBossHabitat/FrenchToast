@@ -16,6 +16,7 @@ import discord
 import yt_dlp
 from yt_dlp.networking.impersonate import ImpersonateTarget
 from discord.ext import commands
+from cogs.audio_mixer import AudioMixer, MixerLayer
 
 log = logging.getLogger(__name__)
 MAX_QUEUE = 50
@@ -72,6 +73,8 @@ class GuildPlayer:
     seek_position: float = 0.0
     started_at: float | None = None
     elapsed_before_pause: float = 0.0
+    mixer: AudioMixer | None = None
+    current_layer: MixerLayer | None = None
 
 
 def _format_duration(seconds: int | None) -> str:
@@ -124,7 +127,7 @@ class _FFmpegLogSink:
 
 
 class _AudioFrameProbe(discord.AudioSource):
-    """Count encoded audio frames without retaining or logging audio data."""
+    """Count PCM audio frames without retaining or logging audio data."""
 
     def __init__(self, source: discord.AudioSource) -> None:
         self.source = source
@@ -233,6 +236,7 @@ class Music(commands.Cog):
             await ctx.reply("먼저 음성 채널에 들어가 주세요.", mention_author=False)
             return False
         target = ctx.author.voice.channel
+        previous_voice = player.voice
         try:
             voice = ctx.voice_client
             if voice and voice.is_connected():
@@ -245,6 +249,13 @@ class Music(commands.Cog):
             await ctx.reply("음성 채널에 연결하지 못했어요. 봇의 음성 권한을 확인하고 다시 시도해 주세요.", mention_author=False)
             return False
         player.voice = voice
+        if player.mixer is None or previous_voice is not voice:
+            if player.mixer:
+                player.mixer.cleanup()
+            player.mixer = AudioMixer()
+            voice.play(player.mixer)
+        elif not voice.is_playing() and not voice.is_paused():
+            voice.play(player.mixer)
         log.info(
             "Discord 음성 연결 완료 guild=%s channel=%s",
             ctx.guild.id,
@@ -292,36 +303,19 @@ class Music(commands.Cog):
                 if player.speed != 1.0:
                     audio_filters.append(f"atempo={player.speed:g}")
                 audio_options = f"-vn -filter:a {','.join(audio_filters)}"
-                ffmpeg_source = discord.FFmpegOpusAudio(
+                ffmpeg_source = discord.FFmpegPCMAudio(
                     info["url"],
                     before_options=before_options,
                     options=audio_options,
                     stderr=_FFmpegLogSink(),
                 )
+                if player.mixer is None:
+                    raise RuntimeError("오디오 믹서가 준비되지 않았어요.")
                 source = _AudioFrameProbe(ffmpeg_source)
                 loop = asyncio.get_running_loop()
-                done = player.done
-
-                def after_playback(error: Exception | None) -> None:
-                    if error:
-                        player.playback_error = str(error)
-                        log.error(
-                            "Discord 음성 재생 콜백 오류 guild=%s title=%r: %s",
-                            player.guild_id,
-                            track.title,
-                            error,
-                        )
-                    else:
-                        log.info(
-                            "Discord 음성 재생 종료 guild=%s title=%r audio_frames=%d nonempty_frames=%d",
-                            player.guild_id,
-                            track.title,
-                            source.frames,
-                            source.nonempty_frames,
-                        )
-                    loop.call_soon_threadsafe(done.set)
-
-                player.voice.play(source, after=after_playback)
+                player.current_layer = player.mixer.add(source, loop)
+                done = player.current_layer.finished
+                player.done = done
                 player.started_at = time.monotonic()
                 log.info(
                     "Discord 음성 재생 시작 guild=%s title=%r channel=%s",
@@ -348,6 +342,8 @@ class Music(commands.Cog):
                             bool(voice and voice.is_playing()),
                             bool(voice and voice.is_paused()),
                         )
+                if source.frames == 0 and not player.skipped and not player.restart_requested:
+                    raise RuntimeError("오디오 스트림에서 프레임을 받지 못했어요.")
                 if player.playback_error:
                     raise RuntimeError(player.playback_error)
             except asyncio.CancelledError:
@@ -392,6 +388,9 @@ class Music(commands.Cog):
                     elif player.repeat == "queue":
                         player.queue.append(track)
             finally:
+                if player.current_layer and player.mixer:
+                    player.mixer.remove(player.current_layer)
+                    player.current_layer = None
                 player.current = None
                 player.done = None
                 player.started_at = None
@@ -533,7 +532,8 @@ class Music(commands.Cog):
         player.started_at = None
         player.speed = rate
         player.restart_requested = True
-        player.voice.stop()
+        if player.current_layer and player.mixer:
+            player.mixer.remove(player.current_layer)
         await ctx.reply(f"⏩ 배속을 {rate:g}배로 설정했어요.", mention_author=False)
 
     @commands.command(name="스킵", aliases=["skip"])
@@ -544,7 +544,8 @@ class Music(commands.Cog):
             player.skipped = True
             player.restart_requested = False
             player.seek_position = 0
-            player.voice.stop()
+            if player.current_layer and player.mixer:
+                player.mixer.remove(player.current_layer)
             await ctx.reply("⏭️ 다음 곡으로 넘어갈게요.", mention_author=False)
         else:
             await ctx.reply("스킵할 곡이 없어요.", mention_author=False)
@@ -591,6 +592,8 @@ class Music(commands.Cog):
             player.queue.clear()
             if player.task and not player.task.done():
                 player.task.cancel()
+            if player.mixer:
+                player.mixer.cleanup()
         if not ctx.voice_client:
             await ctx.reply("음성 채널에 참가해 있지 않아요.", mention_author=False)
             return
@@ -601,6 +604,8 @@ class Music(commands.Cog):
         for player in self.players.values():
             if player.task and not player.task.done():
                 player.task.cancel()
+            if player.mixer:
+                player.mixer.cleanup()
 
 
 async def setup(bot: commands.Bot) -> None:
